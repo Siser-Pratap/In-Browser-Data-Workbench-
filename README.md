@@ -5,6 +5,36 @@ Parquet or JSON file and query it with SQL — every byte is parsed and executed
 locally by DuckDB-WASM. A FastAPI backend adds accounts, saved workspaces,
 sharing and an AI layer, but the raw data never has to leave the machine.
 
+[![web](https://github.com/Siser-Pratap/In-Browser-Data-Workbench-/actions/workflows/web.yml/badge.svg)](https://github.com/Siser-Pratap/In-Browser-Data-Workbench-/actions/workflows/web.yml)
+[![api](https://github.com/Siser-Pratap/In-Browser-Data-Workbench-/actions/workflows/api.yml/badge.svg)](https://github.com/Siser-Pratap/In-Browser-Data-Workbench-/actions/workflows/api.yml)
+
+<!-- TODO before publishing: add the live demo link and a 20-second GIF here
+     (drop a file -> SQL -> chart -> "Ask AI" -> analyst answer). -->
+
+### At a glance
+
+- **Query engine in the browser.** DuckDB-WASM runs in a Web Worker and Apache
+  Arrow carries results into a virtualised grid, so paging and sorting happen in
+  SQL and a million-row table is never held as JavaScript objects. The heavy
+  libraries load lazily, and CI enforces a budget on the JavaScript the first
+  page loads (255 KB of 300 KB today).
+- **AI analyst with tools that run in your browser.** The model loop runs in
+  FastAPI and streams over SSE. When it wants to run a query, the browser runs
+  it against DuckDB-WASM and returns the result. Turn caps, a per-session token
+  budget, an explicit consent dialog, and a system prompt that treats cell
+  values as data rather than instructions keep it bounded.
+- **AI SQL is validated before it reaches the browser.** sqlglot parses each
+  generated statement and checks it is a single, read-only query against tables
+  that exist. The model gets one repair round. Evals run each case's SQL and
+  grade the results, and one case hides a prompt injection in a cell.
+- **A real backend.** Argon2 passwords, rotating refresh tokens that revoke the
+  whole token family when a used one is replayed, RFC 7807 error responses, rate
+  limiting, Alembic migrations, ARQ background workers, Prometheus metrics, and
+  share links.
+- **Tested.** 253 API tests (run on both SQLite and PostgreSQL in CI), 231
+  frontend unit tests, Playwright end-to-end tests, ruff, ESLint and strict
+  TypeScript.
+
 - **Frontend** — [`apps/web`](apps/web/README.md) · Next.js 15 + DuckDB-WASM
 - **Backend + AI** — [`apps/api`](apps/api/README.md) · FastAPI + Postgres + Redis
 - **Phase plans** — [`plan/`](plan/overview.md)
