@@ -18,6 +18,9 @@ import os
 
 import pytest
 
+from app.ai.schemas import ColumnSchema, TableSchema
+from app.core.config import Settings
+
 SQLITE_URL = "sqlite+aiosqlite:///:memory:"
 
 
@@ -93,15 +96,6 @@ def _truncate_all() -> None:
             await engine.dispose()
 
     asyncio.run(run())
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-import pytest
-
-from app.ai.schemas import ColumnSchema, TableSchema
-from app.core.config import Settings
 
 
 @pytest.fixture(autouse=True, scope="session")
