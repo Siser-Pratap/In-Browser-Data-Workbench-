@@ -58,8 +58,9 @@ def _sse(events: AsyncIterator[dict]) -> AsyncIterator[str]:
 
 
 def _check_budget(service: AIService, settings: Settings, user_id: str) -> None:
-    if not settings.anthropic_api_key:
-        raise HTTPException(status_code=503, detail="AI is not configured on this server.")
+    reason = settings.ai_unconfigured_reason
+    if reason:
+        raise HTTPException(status_code=503, detail=reason)
     try:
         service.budget.check(user_id)
     except BudgetExceededError as e:
@@ -158,8 +159,9 @@ async def suggest_charts(
 
 
 def _require_configured(settings: Settings) -> None:
-    if not settings.anthropic_api_key:
-        raise HTTPException(status_code=503, detail="AI is not configured on this server.")
+    reason = settings.ai_unconfigured_reason
+    if reason:
+        raise HTTPException(status_code=503, detail=reason)
 
 
 @router.post("/chat", response_model=ChatCreateResponse, operation_id="createChatSession")
