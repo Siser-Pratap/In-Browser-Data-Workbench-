@@ -2,10 +2,12 @@ import json
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..core.config import Settings
+from ..core.deps import OptionalUserId
+from ..core.ratelimit import rate_limit
 from .budget import BudgetExceededError
 from .chat_service import ChatService
 from .chat_session import NotAwaitingToolsError, SessionNotFoundError
@@ -23,7 +25,9 @@ from .schemas import (
 )
 from .service import AIService
 
-router = APIRouter(prefix="/ai", tags=["ai"])
+# The daily token budget caps spend; this caps request rate, which the
+# budget alone does not (a rejected or cached call costs no tokens).
+router = APIRouter(prefix="/ai", tags=["ai"], dependencies=[rate_limit("ai")])
 
 
 def get_service(request: Request) -> AIService:
@@ -38,9 +42,9 @@ def get_app_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-# Placeholder identity until Backend Phase 1 auth lands: budgets are keyed by an
-# X-User-Id header the frontend sends, falling back to a shared anonymous bucket.
-UserId = Annotated[str, Header(alias="X-User-Id")]
+# Identity for these local-first endpoints: a valid access token wins, else the
+# X-User-Id header (frontend bucket before sign-in), else a shared anonymous
+# bucket. See core.deps.optional_user_id.
 Service = Annotated[AIService, Depends(get_service)]
 Chat = Annotated[ChatService, Depends(get_chat_service)]
 
@@ -54,8 +58,9 @@ def _sse(events: AsyncIterator[dict]) -> AsyncIterator[str]:
 
 
 def _check_budget(service: AIService, settings: Settings, user_id: str) -> None:
-    if not settings.anthropic_api_key:
-        raise HTTPException(status_code=503, detail="AI is not configured on this server.")
+    reason = settings.ai_unconfigured_reason
+    if reason:
+        raise HTTPException(status_code=503, detail=reason)
     try:
         service.budget.check(user_id)
     except BudgetExceededError as e:
@@ -70,48 +75,48 @@ def _stream(events: AsyncIterator[dict]) -> StreamingResponse:
     )
 
 
-@router.post("/sql")
+@router.post("/sql", operation_id="generateSql")
 async def generate_sql(
     body: SqlGenerateRequest,
     service: Service,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Translate an English question into a validated DuckDB SQL proposal (SSE)."""
     _check_budget(service, settings, user_id)
     return _stream(service.stream_sql(body, user_id))
 
 
-@router.post("/sql/fix")
+@router.post("/sql/fix", operation_id="fixSql")
 async def fix_sql(
     body: SqlFixRequest,
     service: Service,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Repair a failing DuckDB query given its error message (SSE)."""
     _check_budget(service, settings, user_id)
     return _stream(service.stream_fix(body, user_id))
 
 
-@router.post("/sql/explain")
+@router.post("/sql/explain", operation_id="explainSql")
 async def explain_sql(
     body: SqlExplainRequest,
     service: Service,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Explain a SQL query in plain English (SSE)."""
     _check_budget(service, settings, user_id)
     return _stream(service.stream_explain(body, user_id))
 
 
-@router.post("/clean")
+@router.post("/clean", operation_id="proposeCleaning")
 async def suggest_cleaning(
     body: CleanRequest,
     service: Service,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Profile document in -> validated cleaning suggestions out (SSE).
 
@@ -122,12 +127,12 @@ async def suggest_cleaning(
     return _stream(service.stream_clean(body, user_id))
 
 
-@router.post("/insights")
+@router.post("/insights", operation_id="generateInsights")
 async def suggest_insights(
     body: InsightsRequest,
     service: Service,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Profile document in -> ranked insights out (SSE).
 
@@ -138,12 +143,12 @@ async def suggest_insights(
     return _stream(service.stream_insights(body, user_id))
 
 
-@router.post("/charts/suggest")
+@router.post("/charts/suggest", operation_id="suggestCharts")
 async def suggest_charts(
     body: ChartSuggestRequest,
     service: Service,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Profile document (+ optional question) -> 2-4 chart specs out (SSE)."""
     _check_budget(service, settings, user_id)
@@ -154,16 +159,17 @@ async def suggest_charts(
 
 
 def _require_configured(settings: Settings) -> None:
-    if not settings.anthropic_api_key:
-        raise HTTPException(status_code=503, detail="AI is not configured on this server.")
+    reason = settings.ai_unconfigured_reason
+    if reason:
+        raise HTTPException(status_code=503, detail=reason)
 
 
-@router.post("/chat", response_model=ChatCreateResponse)
+@router.post("/chat", response_model=ChatCreateResponse, operation_id="createChatSession")
 async def create_chat(
     body: ChatCreateRequest,
     chat: Chat,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> ChatCreateResponse:
     """Start an analyst chat session bound to the current dataset schemas."""
     _require_configured(settings)
@@ -171,13 +177,13 @@ async def create_chat(
     return ChatCreateResponse(session_id=session_id, starter_prompts=starters)
 
 
-@router.post("/chat/{session_id}/message")
+@router.post("/chat/{session_id}/message", operation_id="sendChatMessage")
 async def chat_message(
     session_id: str,
     body: ChatMessageRequest,
     chat: Chat,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Send a user message; stream assistant text, tool calls, or completion (SSE).
 
@@ -197,13 +203,13 @@ async def chat_message(
     return _stream(chat.send_message(session_id, body.content, user_id))
 
 
-@router.post("/chat/{session_id}/tool-result")
+@router.post("/chat/{session_id}/tool-result", operation_id="submitChatToolResult")
 async def chat_tool_result(
     session_id: str,
     body: ChatToolResultRequest,
     chat: Chat,
     settings: Annotated[Settings, Depends(get_app_settings)],
-    user_id: UserId = "anonymous",
+    user_id: OptionalUserId,
 ) -> StreamingResponse:
     """Return browser tool results to resume a paused turn (SSE)."""
     _require_configured(settings)
