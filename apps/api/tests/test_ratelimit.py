@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -23,8 +25,13 @@ def client():
         yield c
 
 
-def test_auth_endpoint_rate_limited_with_retry_after(client):
-    # 3 allowed per minute; the 4th trips the limiter.
+def test_auth_endpoint_rate_limited_with_retry_after(client, monkeypatch):
+    # 3 allowed per minute; the 4th trips the limiter. The windows are fixed
+    # minutes, so pin the clock: requests straddling a minute boundary would
+    # otherwise land in two windows and never trip it.
+    from app.core import ratelimit
+
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(time=lambda: 1_800_000_010.0))
     payload = {"email": "nobody@example.com", "password": "whatever12"}
     statuses = [client.post("/api/v1/auth/login", json=payload).status_code for _ in range(4)]
     assert statuses[:3] == [401, 401, 401]  # wrong creds, but allowed through
