@@ -305,6 +305,7 @@ If the first save fails, the user still sees "Created". If creation itself fails
 Verification and password-reset emails are only logged, without the link, so a user who forgets their password can't recover the account. The links also point to `/verify-email` and `/reset-password`, and the web app has no such pages. Every message, including its reset token, stays in memory until the process restarts.
 
 ### 32. Rate limits and the AI budget are easy to avoid
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests. The container now trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`): set it to the load balancer's address when deploying. Signed-out AI callers are bucketed by address.
 **Run** · [Dockerfile:74](apps/api/Dockerfile#L74), [deps.py:63](apps/api/src/app/core/deps.py#L63), [auth.py](apps/api/src/app/routers/auth.py)
 
 - The container trusts any `X-Forwarded-For`, so a caller can pretend to be a new address each time, unless a proxy in front removes the header.
@@ -312,11 +313,13 @@ Verification and password-reset emails are only logged, without the link, so a u
 - `/refresh`, `/verify-email` and `/password/reset` have no limit: 30 rapid calls to each, none refused.
 
 ### 33. Crashed jobs lock users out of server compute
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Run** · [job_service.py:97](apps/api/src/app/services/job_service.py#L97)
 
 Jobs left as "running" or "queued" by a crash are never cleaned up. Two of them, dated 30 days ago, still blocked new jobs after the cleanup tasks ran. **Fix:** fail jobs that have run well past the timeout.
 
 ### 34. Cancelling a running job doesn't hold
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Run** · [job_service.py:166](apps/api/src/app/services/job_service.py#L166)
 
 When the job finishes, its status changes from "cancelled" to "succeeded". **Fix:** check for cancellation before recording the result, and interrupt the query.
@@ -331,16 +334,19 @@ When the job finishes, its status changes from "cancelled" to "succeeded". **Fix
 - **Re-uploads:** the old file is deleted before the new one arrives, so an abandoned upload leaves the dataset pointing at nothing.
 
 ### 36. AI streams can end without an error message
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Run** · [chat_service.py:151](apps/api/src/app/ai/chat_service.py#L151)
 
 If the daily budget runs out partway through an answer, the stream breaks off without the `error` event the app expects. Only Gemini API errors are handled.
 
 ### 37. Health checks and metrics hide failures
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests. `/metrics` now needs `METRICS_TOKEN` (sent as a bearer token), and is off outside development when that is unset.
 **Run** · [health.py:16](apps/api/src/app/routers/health.py#L16), [metrics.py](apps/api/src/app/core/metrics.py)
 
 `/readyz` returns 200 when the database is down, so a load balancer keeps sending traffic. Requests that crash with a 500 don't appear in the metrics. `/metrics` has no access control (read).
 
 ### 38. Error responses repeat the password, and can crash
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Run** · [problem.py](apps/api/src/app/core/problem.py)
 
 A rejected sign-up returns the submitted password in the response body, where logs or monitoring tools may keep it. A `NaN` in the request turns a validation error into a 500. **Fix:** drop the `input` field from error responses.

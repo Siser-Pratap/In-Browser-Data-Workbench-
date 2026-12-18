@@ -243,6 +243,73 @@ def test_healthz_and_readyz(client):
     assert ready["checks"]["database"] == "ok"
 
 
+def test_readyz_is_503_when_the_database_is_down(client):
+    class Broken:
+        async def __aenter__(self):
+            raise ConnectionError("database is down")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    db = client.app.state.db
+    original = db.sessionmaker
+    db.sessionmaker = lambda: Broken()
+    try:
+        resp = client.get("/readyz")
+    finally:
+        db.sessionmaker = original
+    assert resp.status_code == 503
+    assert resp.json()["checks"]["database"] == "error"
+
+
+def test_metrics_need_the_scrape_token(app_settings):
+    app_settings.metrics_token = "scrape-me"
+    with TestClient(create_app(app_settings), raise_server_exceptions=False) as c:
+        assert c.get("/metrics").status_code == 401
+        assert c.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        ok = c.get("/metrics", headers={"Authorization": "Bearer scrape-me"})
+        assert ok.status_code == 200
+
+
+def test_metrics_are_off_in_production_without_a_token(client):
+    assert client.get("/metrics").status_code == 404
+
+
+def test_crashed_requests_are_counted_as_500s(app_settings):
+    app_settings.metrics_token = "scrape-me"
+    app = create_app(app_settings)
+
+    @app.get("/boom-for-test")
+    async def boom():
+        raise RuntimeError("boom")
+
+    with TestClient(app, raise_server_exceptions=False) as c:
+        assert c.get("/boom-for-test").status_code == 500
+        body = c.get("/metrics", headers={"Authorization": "Bearer scrape-me"}).text
+    assert 'route="/boom-for-test",status="500"' in body
+
+
 def test_request_id_header_present(client):
     resp = client.get("/healthz")
     assert resp.headers.get("X-Request-ID")
+
+
+# -- error bodies -------------------------------------------------------------
+
+
+def test_validation_errors_do_not_echo_the_password(client):
+    resp = client.post(
+        "/api/v1/auth/signup", json={"email": "user@example.com", "password": "zq7x"}
+    )
+    assert resp.status_code == 422
+    assert "zq7x" not in resp.text
+    assert all("input" not in error for error in resp.json()["errors"])
+
+
+def test_nan_in_a_request_is_a_422_not_a_500(client):
+    resp = client.post(
+        "/api/v1/auth/signup",
+        content=b'{"email": "user@example.com", "password": NaN}',
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code == 422

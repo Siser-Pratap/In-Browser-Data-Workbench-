@@ -15,11 +15,12 @@ Event stream (each dict → one SSE event):
 """
 
 import json
+import logging
 from collections.abc import AsyncIterator
 
 from ..core.config import Settings
 from . import llm
-from .budget import TokenBudget
+from .budget import BudgetExceededError, TokenBudget
 from .chat_prompts import CHAT_SYSTEM_PROMPT, starter_prompts
 from .chat_session import (
     ChatSession,
@@ -28,6 +29,8 @@ from .chat_session import (
 )
 from .chat_tools import CHAT_TOOLS, validate_tool_use
 from .schemas import ChatCreateRequest, ClientToolResult
+
+logger = logging.getLogger(__name__)
 
 
 class ChatService:
@@ -162,6 +165,15 @@ class ChatService:
                 return
         except llm.APIError as e:
             yield _api_error(e)
+        except BudgetExceededError as e:
+            # The budget is checked before each model call, so it can run out
+            # partway through a turn; the client still needs to be told why.
+            yield _error("budget_exceeded", str(e))
+        except Exception:
+            # Whatever else breaks, end the stream with an error the client
+            # shows, rather than a dropped connection it can only guess at.
+            logger.exception("chat turn failed")
+            yield _error("internal_error", "The analyst failed. Please try again.")
 
     def _triage(
         self, tool_uses: list[dict], session: ChatSession

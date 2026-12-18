@@ -73,3 +73,53 @@ def test_stale_windows_are_evicted_instead_of_accumulating():
 
     assert len(limiter._hits) <= 11
     assert "current" in limiter._hits
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/api/v1/auth/verify-email", {"token": "x"}),
+        ("/api/v1/auth/password/reset", {"token": "x", "new_password": "whatever12"}),
+    ],
+)
+def test_token_guessing_endpoints_are_limited(client, path, payload):
+    statuses = [client.post(path, json=payload).status_code for _ in range(5)]
+    assert 429 in statuses
+
+
+def test_refresh_is_limited_in_its_own_bucket():
+    settings = Settings(
+        gemini_api_key="test-key",
+        database_url=database_url(),
+        db_auto_create=True,
+        cookie_secure=False,
+        jwt_secret="test-secret",
+        rate_limit_auth_per_minute=3,
+        rate_limit_default_per_minute=5,
+        _env_file=None,
+    )
+    with TestClient(create_app(settings)) as c:
+        statuses = [c.post("/api/v1/auth/refresh").status_code for _ in range(7)]
+        assert statuses[:5].count(429) == 0
+        assert 429 in statuses[5:]
+        # Sign-in still works: refreshes don't use up the sign-in bucket.
+        login = c.post(
+            "/api/v1/auth/login", json={"email": "a@example.com", "password": "whatever12"}
+        )
+        assert login.status_code == 401
+
+
+def test_signed_out_ai_callers_are_not_bucketed_by_a_header(client):
+    from app.core.deps import optional_user_id
+
+    class Req:
+        def __init__(self, host):
+            self.client = type("C", (), {"host": host})()
+
+    import asyncio
+
+    settings = client.app.state.settings
+    first = asyncio.run(optional_user_id(Req("10.0.0.1"), settings, None))
+    second = asyncio.run(optional_user_id(Req("10.0.0.2"), settings, None))
+    assert first == "anonymous:10.0.0.1"
+    assert first != second

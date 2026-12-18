@@ -31,6 +31,7 @@ def app_settings() -> Settings:
         jwt_secret="test-secret",
         s3_bucket="workbench-test",
         redis_url="",  # inline queue
+        metrics_token="scrape-me",
         _env_file=None,
     )
 
@@ -262,6 +263,89 @@ async def test_concurrency_limit_is_enforced(client, sessionmaker):
             await jobs.create(db, kind="c", user=user)
 
 
+async def test_jobs_abandoned_by_a_crash_stop_blocking_new_ones(client, sessionmaker):
+    import datetime as dt
+
+    register(client)
+    user = await make_user(sessionmaker, "owner@example.com")
+    jobs = JobService(max_concurrent_per_user=2)
+    month_ago = dt.datetime.now(dt.UTC) - dt.timedelta(days=30)
+
+    async with sessionmaker() as db:
+        running = await jobs.create(db, kind="a", user=user)
+        queued = await jobs.create(db, kind="b", user=user)
+        running.status, running.started_at = "running", month_ago
+        queued.created_at = month_ago
+        await db.commit()
+
+        fresh = await jobs.create(db, kind="c", user=user)
+        assert fresh.status == "queued"
+        await db.refresh(running)
+        await db.refresh(queued)
+        assert running.status == "failed" and queued.status == "failed"
+
+
+async def test_a_cancel_during_the_run_is_not_overwritten(client, sessionmaker, deps):
+    register(client)
+    user = await make_user(sessionmaker, "owner@example.com")
+
+    async def cancelled_meanwhile(db, job, deps):
+        # The API cancels the job, in its own session, while the task works.
+        async with sessionmaker() as other:
+            await deps.jobs.cancel(other, await deps.jobs.get(other, job.id))
+        return {"rows": 1}
+
+    task_module.TASKS["test_cancel_running"] = cancelled_meanwhile
+    try:
+        async with sessionmaker() as db:
+            job_id = (await deps.jobs.create(db, kind="test_cancel_running", user=user)).id
+        assert await execute_job(sessionmaker, job_id, deps) == "cancelled"
+        async with sessionmaker() as db:
+            assert (await deps.jobs.get(db, job_id)).status == "cancelled"
+    finally:
+        task_module.TASKS.pop("test_cancel_running")
+
+
+async def test_cancelling_a_compute_job_interrupts_its_query(
+    client, sessionmaker, deps, monkeypatch
+):
+    import asyncio
+
+    register(client)
+    user = await make_user(sessionmaker, "owner@example.com")
+    interrupted = asyncio.Event()
+
+    async def slow_query(sql, datasets, settings):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            interrupted.set()
+            raise
+
+    async def no_datasets(db, job, ids, storage):
+        return []
+
+    monkeypatch.setattr(task_module, "run_query", slow_query)
+    monkeypatch.setattr(task_module, "_bind_datasets", no_datasets)
+    monkeypatch.setattr(task_module, "CANCEL_POLL_SECONDS", 0.05)
+
+    async with sessionmaker() as db:
+        job_id = (
+            await deps.jobs.create(
+                db, kind="compute_query", user=user, params={"sql": "SELECT 1"}, max_attempts=3
+            )
+        ).id
+
+    async def cancel_soon():
+        await asyncio.sleep(0.2)
+        async with sessionmaker() as db:
+            await deps.jobs.cancel(db, await deps.jobs.get(db, job_id))
+
+    status, _ = await asyncio.gather(execute_job(sessionmaker, job_id, deps), cancel_soon())
+    assert status == "cancelled"
+    assert interrupted.is_set()
+
+
 async def test_the_originating_request_id_is_recorded(client, sessionmaker, deps):
     """Request -> job -> worker log correlation."""
     from app.core.logging import request_id_var
@@ -384,7 +468,7 @@ def test_metrics_endpoint_exposes_request_and_job_series(client):
     token = register(client)
     client.get("/api/v1/jobs", headers=auth(token))
 
-    body = client.get("/metrics").text
+    body = client.get("/metrics", headers={"Authorization": "Bearer scrape-me"}).text
     assert "http_request_duration_seconds" in body
     assert "job_queue_depth" in body
     # The route label must be the template, never a concrete id.

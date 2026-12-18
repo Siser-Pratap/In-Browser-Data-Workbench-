@@ -25,6 +25,12 @@ from .permissions import NotVisible
 
 logger = logging.getLogger("app.jobs")
 
+# ARQ stops a job after an hour (`WorkerSettings.job_timeout`); a job running
+# for twice that has lost its worker. A queued job waits seconds, or a short
+# retry backoff, so one queued for hours has lost its queue message.
+STALE_RUNNING = dt.timedelta(hours=2)
+STALE_QUEUED = dt.timedelta(hours=6)
+
 
 class TooManyJobs(AuthError):
     status_code = 429
@@ -100,6 +106,7 @@ class JobService:
         Server compute is the expensive path; without this one user can fill the
         worker pool and stall everyone else.
         """
+        await self.fail_stale(db, user_id=user.id)
         active = (
             await db.execute(
                 select(func.count(Job.id)).where(
@@ -208,6 +215,47 @@ class JobService:
         await db.commit()
         await db.refresh(job)
         return job
+
+    async def status_of(self, db: AsyncSession, job_id: uuid.UUID) -> str | None:
+        """The job's status as stored now, not as this session last loaded it.
+
+        A cancel arrives through the API, in another session; a worker checks
+        this to notice it.
+        """
+        return (
+            await db.execute(
+                select(Job.status)
+                .where(Job.id == job_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+
+    async def fail_stale(self, db: AsyncSession, *, user_id: uuid.UUID | None = None) -> int:
+        """Fail jobs a crashed worker left behind.
+
+        A worker that dies mid-job leaves its row `running` (or `queued`, if the
+        queue message was lost) forever, and those rows count against the
+        user's concurrency cap: enough of them lock the user out of server
+        compute for good. Anything far past the longest a job may run is dead.
+        """
+        now = _now()
+        query = select(Job).where(
+            ((Job.status == "running") & (Job.started_at < now - STALE_RUNNING))
+            | ((Job.status == "queued") & (Job.created_at < now - STALE_QUEUED))
+        )
+        if user_id is not None:
+            query = query.where(Job.user_id == user_id)
+        stale = list((await db.execute(query)).scalars())
+        for job in stale:
+            job.status = "failed"
+            job.error = "The job stopped responding and was abandoned."
+            job.finished_at = now
+            job.dead_lettered_at = now
+            _observe(job, "failed")
+            logger.error("job.abandoned", extra={"job_id": str(job.id), "kind": job.kind})
+        if stale:
+            await db.commit()
+        return len(stale)
 
     async def cancel(self, db: AsyncSession, job: Job) -> Job:
         if job.status in TERMINAL_STATUSES:

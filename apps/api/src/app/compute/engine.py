@@ -243,6 +243,13 @@ async def run_query(
         with contextlib.suppress(Exception):
             await asyncio.wait_for(task, timeout=_INTERRUPT_GRACE_SECONDS)
         raise QueryTimeout(f"Query exceeded the {settings.timeout_seconds}s limit") from exc
+    except asyncio.CancelledError:
+        # The caller gave up (the job was cancelled): stop DuckDB too, or the
+        # thread scans on for a result nobody will read.
+        conn = holder.get("conn")
+        if conn is not None:
+            conn.interrupt()
+        raise
     finally:
         # Don't block on a thread still unwinding an interrupted query.
         executor.shutdown(wait=False)

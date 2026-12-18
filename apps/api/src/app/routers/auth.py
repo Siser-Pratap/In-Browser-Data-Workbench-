@@ -20,6 +20,9 @@ from .users import to_user_response
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 _AUTH_LIMIT = rate_limit("auth", auth=True)
+# Refresh runs on every page load and every expired access token, so it gets
+# its own bucket at the general rate rather than sharing the sign-in one.
+_REFRESH_LIMIT = rate_limit("refresh")
 
 
 def _set_refresh_cookie(
@@ -54,7 +57,10 @@ async def signup(
     return to_user_response(user)
 
 
-@router.post("/verify-email", response_model=UserResponse, operation_id="verifyEmail")
+@router.post(
+    "/verify-email", response_model=UserResponse, operation_id="verifyEmail",
+    dependencies=[_AUTH_LIMIT],
+)
 async def verify_email(body: VerifyEmailRequest, db: DbSession, auth: Auth) -> UserResponse:
     user = await auth.verify_email(db, body.token)
     return to_user_response(user)
@@ -71,7 +77,10 @@ async def login(
     return _token_response(settings, tokens)
 
 
-@router.post("/refresh", response_model=TokenResponse, operation_id="refresh")
+@router.post(
+    "/refresh", response_model=TokenResponse, operation_id="refresh",
+    dependencies=[_REFRESH_LIMIT],
+)
 async def refresh(
     request: Request, response: Response, db: DbSession, auth: Auth, settings: SettingsDep
 ) -> TokenResponse:
@@ -104,7 +113,10 @@ async def forgot_password(
     return MessageResponse(message="If that email is registered, a reset link is on its way.")
 
 
-@router.post("/password/reset", response_model=MessageResponse, operation_id="resetPassword")
+@router.post(
+    "/password/reset", response_model=MessageResponse, operation_id="resetPassword",
+    dependencies=[_AUTH_LIMIT],
+)
 async def reset_password(
     body: ResetPasswordRequest, db: DbSession, auth: Auth
 ) -> MessageResponse:

@@ -147,7 +147,9 @@ def test_malformed_model_output_yields_error_event(settings, sales_profile):
 
 def test_phase2_endpoints_respect_budget(settings, sales_profile):
     client = make_client(settings, {"suggestions": []})
-    client.app.state.ai_service.budget.record("anonymous", settings.ai_daily_token_budget)
+    client.app.state.ai_service.budget.record(
+        "anonymous:testclient", settings.ai_daily_token_budget
+    )
     for path, body in [
         ("/api/v1/ai/clean", {"profile": sales_profile}),
         ("/api/v1/ai/insights", {"profile": sales_profile}),

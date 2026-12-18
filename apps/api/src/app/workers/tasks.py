@@ -7,6 +7,8 @@ and means swapping the broker later touches only `worker.py`.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import datetime as dt
 import logging
 import uuid
@@ -67,7 +69,7 @@ async def run_compute_query(db: AsyncSession, job: Job, deps: TaskDeps) -> dict[
     datasets = await _bind_datasets(db, job, dataset_ids, deps.storage)
     await deps.jobs.set_progress(db, job, 10)
 
-    result = await run_query(sql, datasets, deps.engine)
+    result = await _unless_cancelled(db, job, deps, run_query(sql, datasets, deps.engine))
     await deps.jobs.set_progress(db, job, 80)
 
     key = f"{deps.result_bucket_prefix}/{job.id}.arrow"
@@ -81,6 +83,29 @@ async def run_compute_query(db: AsyncSession, job: Job, deps: TaskDeps) -> dict[
         "byte_size": len(result.arrow_ipc),
         "executed_sql": result.sql,
     }
+
+
+# How often a running query checks whether its job was cancelled.
+CANCEL_POLL_SECONDS = 1.0
+
+
+class JobCancelled(Exception):
+    """The job was cancelled while its query ran; the query was interrupted."""
+
+
+async def _unless_cancelled(db: AsyncSession, job: Job, deps: TaskDeps, work):
+    """Await `work`, interrupting it if the job is cancelled meanwhile."""
+    task = asyncio.ensure_future(work)
+    while True:
+        done, _ = await asyncio.wait({task}, timeout=CANCEL_POLL_SECONDS)
+        if done:
+            return task.result()
+        if await deps.jobs.status_of(db, job.id) == "cancelled":
+            # `run_query` interrupts DuckDB when it is cancelled.
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+            raise JobCancelled()
 
 
 async def _bind_datasets(
@@ -283,7 +308,12 @@ def _duration_seconds(row: Job) -> int:
 
 
 async def expire_old_jobs(db: AsyncSession, job: Job, deps: TaskDeps) -> dict[str, Any]:
-    """Drop finished job rows (and their result objects) after a week."""
+    """Drop finished job rows (and their result objects) after a week.
+
+    Also fails jobs a crashed worker left `running` or `queued`, which would
+    otherwise count against their owner's concurrency cap forever.
+    """
+    abandoned = await deps.jobs.fail_stale(db)
     cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(days=7)
     stale = list(
         (
@@ -302,7 +332,7 @@ async def expire_old_jobs(db: AsyncSession, job: Job, deps: TaskDeps) -> dict[st
             deps.storage.delete(key)
     await db.execute(delete(Job).where(Job.id.in_([j.id for j in stale])))
     await db.commit()
-    return {"jobs_expired": len(stale)}
+    return {"jobs_expired": len(stale), "jobs_abandoned": abandoned}
 
 
 # The dispatch table the runner and the ARQ worker share.

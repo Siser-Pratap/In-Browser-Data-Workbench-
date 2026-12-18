@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # Set a strong value in production; a random one is generated if unset so
     # dev never runs on a hardcoded key, but tokens won't survive a restart.
     jwt_secret: str = ""
+    # Bearer token a Prometheus scraper sends to read `/metrics`. When unset the
+    # endpoint is open in development and turned off everywhere else.
+    metrics_token: str = ""
     access_token_ttl_seconds: int = 15 * 60
     refresh_token_ttl_seconds: int = 30 * 24 * 60 * 60
     email_verification_ttl_seconds: int = 24 * 60 * 60
