@@ -71,6 +71,12 @@ interface DashboardState {
   setFilters: (dashboardId: string, filters: DashboardFilterConfig[]) => Promise<void>;
   /** Replace everything — used by workbench-file import. */
   replaceAll: (dashboards: Dashboard[]) => Promise<void>;
+  /**
+   * Add dashboards alongside the existing ones without touching them. Loads
+   * the stored dashboards first, so it is safe to call from a page that never
+   * opened the Dashboards view.
+   */
+  append: (dashboards: Dashboard[]) => Promise<void>;
   clear: () => Promise<void>;
 }
 
@@ -187,6 +193,22 @@ export const useDashboardStore = create<DashboardState>((set, get) => {
       set({ dashboards, activeId: dashboards[0]?.id ?? null, loaded: true });
       await idb.clear('dashboards');
       await idb.putMany('dashboards', dashboards);
+    },
+
+    async append(incoming) {
+      await get().load();
+      const taken = new Set(get().dashboards.map((dashboard) => dashboard.id));
+      // Copying the same shared workspace twice must not overwrite the first
+      // copy, so a dashboard whose id is already used gets a fresh one.
+      const added = incoming.map((dashboard) =>
+        taken.has(dashboard.id) ? { ...dashboard, id: newId('dash') } : dashboard,
+      );
+      if (added.length === 0) return;
+      set((state) => ({
+        dashboards: [...state.dashboards, ...added],
+        activeId: state.activeId ?? added[0]?.id ?? null,
+      }));
+      await idb.putMany('dashboards', added);
     },
 
     async clear() {

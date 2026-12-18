@@ -123,9 +123,44 @@ function converterFor(type: DataType): Converter {
         return epochMs === null ? normalizeValue(value) : isoDateTime(new Date(epochMs));
       };
 
+    case Type.Decimal: {
+      // The engine opens with `castDecimalToDouble`, so DECIMAL and HUGEINT
+      // results normally arrive as plain doubles. This is the fallback for a
+      // connection that doesn't: Arrow hands a decimal out as its raw 32-bit
+      // words, which would otherwise render as "[4 bytes]".
+      const scale = (type as unknown as { scale?: number }).scale ?? 0;
+      return (value) =>
+        ArrayBuffer.isView(value) && !(value instanceof DataView)
+          ? decimalWordsToValue(value as unknown as ArrayLike<number>, scale)
+          : normalizeValue(value);
+    }
+
     default:
       return normalizeValue;
   }
+}
+
+/**
+ * Decode an Arrow decimal (little-endian two's-complement 32-bit words) into a
+ * number when it is exactly representable, or into exact decimal text when it
+ * is not.
+ */
+export function decimalWordsToValue(words: ArrayLike<number>, scale: number): number | string {
+  let unscaled = 0n;
+  for (let i = words.length - 1; i >= 0; i--) {
+    unscaled = (unscaled << 32n) | BigInt((words[i] ?? 0) >>> 0);
+  }
+  const bits = BigInt(words.length * 32);
+  if (words.length > 0 && unscaled >= 1n << (bits - 1n)) unscaled -= 1n << bits;
+
+  const negative = unscaled < 0n;
+  const digits = (negative ? -unscaled : unscaled).toString().padStart(scale + 1, '0');
+  const text =
+    (negative ? '-' : '') +
+    (scale > 0 ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}` : digits);
+
+  const safe = unscaled >= BigInt(Number.MIN_SAFE_INTEGER) && unscaled <= BigInt(Number.MAX_SAFE_INTEGER);
+  return safe ? Number(text) : text;
 }
 
 function toEpochNumber(value: unknown): number | null {

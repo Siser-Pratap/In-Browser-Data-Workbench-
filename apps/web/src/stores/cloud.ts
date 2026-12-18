@@ -53,8 +53,11 @@ interface CloudState {
   save: () => Promise<void>;
   open: (workspaceId: string) => Promise<void>;
   remove: (workspaceId: string) => Promise<void>;
-  /** Resolve a 409: re-save over the server's version, or discard and reload. */
-  resolveConflict: (choice: 'overwrite' | 'reload') => Promise<void>;
+  /**
+   * Resolve a 409: re-save over the server's version, discard and reload, or
+   * `dismiss` — close the prompt and keep local work unsaved, deciding later.
+   */
+  resolveConflict: (choice: 'overwrite' | 'reload' | 'dismiss') => Promise<void>;
   /** Forget cloud state without touching local work (used on sign-out). */
   reset: () => void;
 }
@@ -174,6 +177,13 @@ export const useCloudStore = create<CloudState>()((set, get) => ({
   resolveConflict: async (choice) => {
     const conflict = get().conflict;
     if (!conflict) return;
+
+    if (choice === 'dismiss') {
+      // Nothing is written or thrown away. The ETag stays stale, so the next
+      // save conflicts again and brings the choice back.
+      set({ conflict: null });
+      return;
+    }
 
     if (choice === 'reload') {
       set({ conflict: null });

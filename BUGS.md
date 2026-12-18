@@ -35,6 +35,8 @@ Each bug says how it was confirmed:
 ## High: core features and data loss
 
 ### 1. Sums and decimals show `[4 bytes]` and charts come out blank
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [arrow.ts:171](apps/web/src/lib/engine/arrow.ts#L171), [engine.ts:113](apps/web/src/lib/engine/engine.ts#L113)
 
 With the sample data, `SELECT sum(quantity) FROM orders` shows `[4 bytes]` instead of `29128`. DuckDB returns integer sums and all DECIMAL values as big-number arrays, and `normalizeValue` treats any array as raw bytes.
@@ -49,6 +51,8 @@ The end-to-end test for "Big number" runs this exact kind of query but never che
 **Fix:** call `db.open({ query: { castDecimalToDouble: true } })` after `instantiate`. I tried this on a copy and the grid showed `29128` and `2250`. Values above about 9 quadrillion lose exact digits; to keep them, convert the arrays to text using the column's scale instead. Add a test that checks the displayed number.
 
 ### 2. Every histogram fails
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [compile.ts:114](apps/web/src/lib/charts/compile.ts#L114)
 
 The query uses `width_bucket`, which doesn't exist in the bundled DuckDB 1.1.1. The user sees "Scalar Function with name width_bucket does not exist". The unit tests only compare the SQL text, so they pass.
@@ -65,6 +69,8 @@ bounds.lo + least(floor((v - bounds.lo) / nullif(bounds.hi - bounds.lo, 0) * bin
 If all values are equal the result is `NULL`, so handle that case. Apply the filter to the counted rows too.
 
 ### 3. Importing several files overwrites the first one
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [page.tsx:212](apps/web/src/app/page.tsx#L212), [ImportDialog.tsx:42](apps/web/src/components/ingest/ImportDialog.tsx#L42)
 
 Select `first.csv` and `second.csv` together. The second dialog is titled "Import second.csv" but still has the table name `first`. Accepting it replaces the first table, leaving one table instead of two.
@@ -72,6 +78,8 @@ Select `first.csv` and `second.csv` together. The second dialog is titled "Impor
 **Fix:** give the dialog a key that changes for each queued file, so its state resets.
 
 ### 4. "Copy into my workbench" deletes the visitor's dashboards
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [w/[token]/page.tsx:214](apps/web/src/app/w/%5Btoken%5D/page.tsx#L214), [dashboards.ts:186](apps/web/src/stores/dashboards.ts#L186)
 
 The shared page never loads the visitor's dashboards, so it merges the shared ones into an empty list and saves that over the browser's storage. In the test, the visitor's own dashboard was gone afterwards. The comment above the function promises the opposite.
@@ -79,6 +87,8 @@ The shared page never loads the visitor's dashboards, so it merges the shared on
 **Fix:** `await useDashboardStore.getState().load()` first. Better still, have `replaceAll` refuse to run before loading, and add a separate `append`.
 
 ### 5. Cloud saves silently overwrite newer work
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [main.py:110](apps/api/src/app/main.py#L110), [workspaces.ts:51](apps/web/src/lib/api/workspaces.ts#L51)
 
 Two sessions open the same workspace. B saves, then A saves an older version: A gets a success message and B's work is gone. The API sends an `ETag` for conflict detection, but CORS doesn't expose it to the browser. The app always reads `null` and never sends `If-Match`.

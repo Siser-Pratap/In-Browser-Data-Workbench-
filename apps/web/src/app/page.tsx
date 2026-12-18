@@ -30,6 +30,11 @@ import { useDatasetStore } from '@/stores/datasets';
 import { useHistoryStore } from '@/stores/history';
 import { useUiStore } from '@/stores/ui';
 
+interface QueuedFile {
+  id: number;
+  file: File;
+}
+
 export default function WorkbenchPage() {
   const datasets = useDatasetStore((state) => state.datasets);
   const activeTable = useDatasetStore((state) => state.activeTable);
@@ -52,8 +57,14 @@ export default function WorkbenchPage() {
   const setPaletteOpen = useUiStore((state) => state.setPaletteOpen);
 
   // Files waiting to be confirmed; the dialog handles them one at a time so
-  // each gets its own table name.
-  const [queue, setQueue] = useState<File[]>([]);
+  // each gets its own table name. Each entry carries an id that keys the
+  // dialog, so its state (table name, delimiter, preview) resets per file.
+  const [queue, setQueue] = useState<QueuedFile[]>([]);
+  const nextQueueId = useRef(0);
+  const enqueue = useCallback((files: File[]) => {
+    const entries = files.map((file) => ({ id: nextQueueId.current++, file }));
+    setQueue((q) => [...q, ...entries]);
+  }, []);
   const [importing, setImporting] = useState(false);
   const [stats, setStats] = useState<{ visibleRows: number; elapsedMs: number } | null>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -102,7 +113,7 @@ export default function WorkbenchPage() {
     if (!pending) return;
     setImporting(true);
     try {
-      const info = await importFile(pending, options);
+      const info = await importFile(pending.file, options);
       toast.success(`Imported ${info.table}`, {
         description: `${formatCount(info.rowCount)} rows × ${info.columns.length} columns`,
       });
@@ -146,7 +157,7 @@ export default function WorkbenchPage() {
                   </p>
                 ) : (
                   <>
-                    <DropZone onFiles={(files) => setQueue((q) => [...q, ...files])} />
+                    <DropZone onFiles={enqueue} />
                     <div className="mt-3 flex justify-center">
                       <SampleDataButton />
                     </div>
@@ -163,7 +174,7 @@ export default function WorkbenchPage() {
           ) : (
             <>
               <div className="border-b border-[var(--color-border)] px-3 py-2">
-                <DropZone compact onFiles={(files) => setQueue((q) => [...q, ...files])} />
+                <DropZone compact onFiles={enqueue} />
               </div>
               <div className="min-h-0 flex-1">
                 <ErrorBoundary>
@@ -201,7 +212,7 @@ export default function WorkbenchPage() {
         onChange={(event) => {
           const files = [...(event.target.files ?? [])];
           if (files.length > 0) {
-            setQueue((q) => [...q, ...files]);
+            enqueue(files);
             setView('data');
           }
           event.target.value = '';
@@ -210,7 +221,8 @@ export default function WorkbenchPage() {
 
       {pending && (
         <ImportDialog
-          file={pending}
+          key={pending.id}
+          file={pending.file}
           existingTables={datasets.map((dataset) => dataset.table)}
           importing={importing}
           onCancel={() => setQueue((current) => current.slice(1))}

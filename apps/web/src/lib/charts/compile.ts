@@ -100,23 +100,33 @@ export function compileChart(spec: ChartSpec, filters: DashboardFilter[] = []): 
  * Bucket a numeric column.
  *
  * The bounds come from the data in the same statement rather than from a prior
- * round-trip, so a histogram is one query. `width_bucket` puts each row in a
- * bucket and the arithmetic turns the bucket index back into the value at its
- * left edge, which is what the axis should show.
+ * round-trip, so a histogram is one query. Each row's bucket index is plain
+ * arithmetic (the bundled DuckDB has no `width_bucket`), clamped so the
+ * maximum lands in the last bucket, then turned back into the value at the
+ * bucket's left edge, which is what the axis should show. When every value is
+ * equal the range is zero, so everything goes in one bucket at that value.
+ *
+ * Dashboard filters apply to a `filtered` CTE that both the bounds and the
+ * counted rows read, so the axis and the bar heights describe the same rows.
  */
 function compileHistogram(spec: ChartSpec, source: string, where: string): string {
   const column = quoteIdent(spec.encoding.x!);
   const bins = Math.max(2, Math.min(200, Math.floor(spec.options.bins)));
+  const range = '(bounds.hi - bounds.lo)';
+  const index =
+    `coalesce(least(floor((filtered.${column} - bounds.lo) / nullif(${range}, 0) * ${bins}), ` +
+    `${bins} - 1), 0)`;
 
   return (
     `${source},\n` +
-    `bounds AS (SELECT min(${column}) AS lo, max(${column}) AS hi FROM source${where})\n` +
-    `SELECT bounds.lo + (width_bucket(source.${column}, bounds.lo, bounds.hi, ${bins}) - 1)\n` +
-    `         * (bounds.hi - bounds.lo) / ${bins} AS "x",\n` +
+    `filtered AS (SELECT * FROM source${where}),\n` +
+    `bounds AS (SELECT min(${column}) AS lo, max(${column}) AS hi FROM filtered)\n` +
+    `SELECT bounds.lo + ${index}\n` +
+    `         * ${range} / ${bins} AS "x",\n` +
     `       count(*) AS "y",\n` +
     `       NULL AS "series"\n` +
-    `FROM source, bounds\n` +
-    `WHERE source.${column} IS NOT NULL\n` +
+    `FROM filtered, bounds\n` +
+    `WHERE filtered.${column} IS NOT NULL\n` +
     `GROUP BY 1\n` +
     `ORDER BY 1`
   );

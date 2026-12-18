@@ -113,6 +113,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # The browser can only read response headers CORS exposes. Without this
+        # the app always saw `ETag` as null, never sent `If-Match`, and every
+        # cloud save silently overwrote newer work from another session.
+        expose_headers=["ETag"],
     )
 
     app.include_router(health_router)

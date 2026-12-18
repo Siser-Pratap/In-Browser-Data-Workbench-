@@ -113,6 +113,10 @@ export class DataEngine {
     const db = new duckdb.AsyncDuckDB(logger, worker);
     // The eh bundle has no pthread worker; instantiate without one.
     await db.instantiate(bundle.mainModule, null);
+    // DuckDB returns DECIMAL columns, and integer sums (HUGEINT), as Arrow
+    // decimals: raw 128-bit words that the grid, charts and the AI analyst
+    // can't read. Casting them to doubles makes `sum(quantity)` a number.
+    await db.open({ query: { castDecimalToDouble: true } });
 
     this.worker = worker;
     this.db = db;

@@ -176,7 +176,9 @@ function ConflictDialog() {
     <Dialog
       title="This workspace changed elsewhere"
       description="Another session saved since you opened it."
-      onClose={() => void resolve('reload')}
+      // Escape or the close button must not count as "Discard mine": closing a
+      // dialog is not a decision to throw work away. It just postpones it.
+      onClose={() => void resolve('dismiss')}
       width="max-w-md"
       footer={
         <>
