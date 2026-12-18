@@ -73,11 +73,11 @@ export function TransformDialog({ kind, table, onClose, onOpenInEditor }: Props)
 
   const sql = useMemo(() => {
     try {
-      return compileTransform(spec, columns);
+      return compileTransform(spec, columns, columnsOf);
     } catch (error) {
       return `-- ${error instanceof Error ? error.message : 'Could not build this query'}`;
     }
-  }, [spec, columns]);
+  }, [spec, columns, columnsOf]);
 
   return (
     <Dialog

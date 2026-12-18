@@ -28,6 +28,7 @@ export type TelemetryEvent =
   | 'query.run'
   | 'query.fail'
   | 'query.cancel'
+  | 'query.force_stop'
   | 'transform.build'
   | 'chart.create'
   | 'dashboard.create'

@@ -99,6 +99,8 @@ Two sessions open the same workspace. B saves, then A saves an older version: A 
 - The version check and the write aren't atomic, so two saves at the same moment can both pass (read, [workspace_service.py:204](apps/api/src/app/services/workspace_service.py#L204)).
 
 ### 6. Cloud saves and file exports leave out dashboards
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [cloud.ts:63](apps/web/src/stores/cloud.ts#L63), [WorkbenchFileMenu.tsx:43](apps/web/src/components/workbench/WorkbenchFileMenu.tsx#L43)
 
 Dashboards load only when the Dashboards view (or "Add to") is opened. After a reload, creating a cloud workspace or exporting a `.dwb.json` before that produces a file with zero dashboards and a success message. Opening that workspace later would then clear the local copies too (read).
@@ -106,6 +108,8 @@ Dashboards load only when the Dashboards view (or "Add to") is opened. After a r
 **Fix:** load dashboards at startup next to `loadHistory()` in [page.tsx:77](apps/web/src/app/page.tsx#L77).
 
 ### 7. Opening a cloud workspace replaces local work without asking
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [cloud.ts:87](apps/web/src/stores/cloud.ts#L87)
 
 All open tabs and dashboards are replaced with no warning. The app also forgets which workspace was open after a reload. Edits made after a reload therefore can't be saved back: the only way to reselect the workspace is to open it, which overwrites those edits.
@@ -113,6 +117,8 @@ All open tabs and dashboards are replaced with no warning. The app also forgets 
 **Fix:** remember the open workspace and its version, and ask before replacing unsaved work.
 
 ### 8. Starting a second query makes the first one fail
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [engine.ts:154](apps/web/src/lib/engine/engine.ts#L154)
 
 Run a long query, then run another in a new tab. The first ends with "Query failed" and no explanation. Run alone, the same query succeeds. All queries share one database connection.
@@ -120,6 +126,8 @@ Run a long query, then run another in a new tab. The first ends with "Query fail
 **Fix:** use one connection per running query, or queue them visibly.
 
 ### 9. The Stop button doesn't stop the query
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Browser** · [engine.ts:158](apps/web/src/lib/engine/engine.ts#L158)
 
 Stop on a 14-second query had no effect: it ran to the end, and the complete answer was labelled "stopped — partial results". I tested one heavy cross join; queries that stream rows as they go may stop sooner.
@@ -129,6 +137,8 @@ Stop on a 14-second query had no effect: it ran to the end, and the complete ans
 **Fix:** record the query before `send()`, and offer a forced stop that restarts the worker and reloads tables from browser storage. Set the "partial" label only when the engine confirms a cancel.
 
 ### 10. Columns with the same name show the same value
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Run** · [arrow.ts:93](apps/web/src/lib/engine/arrow.ts#L93)
 
 Rows are read by column name, so duplicates collapse. The app's own join builder generates `SELECT l.*, r.*`, which triggers this: a join of `left` and `right` values shows `left` twice. The user gets wrong data with no warning.

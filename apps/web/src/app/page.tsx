@@ -26,6 +26,7 @@ import type { ImportOptions } from '@/lib/engine/types';
 import { track } from '@/lib/telemetry/telemetry';
 import { formatCount } from '@/lib/utils/format';
 import { useCatalogStore } from '@/stores/catalog';
+import { useDashboardStore } from '@/stores/dashboards';
 import { useDatasetStore } from '@/stores/datasets';
 import { useHistoryStore } from '@/stores/history';
 import { useUiStore } from '@/stores/ui';
@@ -86,6 +87,9 @@ export default function WorkbenchPage() {
     }
     void start();
     void loadHistory();
+    // Dashboards too, so a cloud save or file export made before the
+    // Dashboards view is opened includes them.
+    void useDashboardStore.getState().load();
   }, [restoreFromDisk, initEngine, refreshCatalog, loadHistory]);
 
   // Global shortcuts. Registered on the window rather than a container so they

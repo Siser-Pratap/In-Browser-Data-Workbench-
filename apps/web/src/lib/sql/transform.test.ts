@@ -255,6 +255,26 @@ describe('compileJoin', () => {
     expect(sql).not.toContain('JOIN "b"');
   });
 
+  it('renames right-hand columns whose names clash with the left side', () => {
+    const sql = compileJoin(
+      { kind: 'join', left: 'left', right: 'right', type: 'INNER', keys: [{ left: 'id', right: 'id' }] },
+      ['id', 'value'],
+      ['id', 'value', 'extra'],
+    );
+    expect(sql).toContain(
+      'SELECT l.*, r."id" AS "id_right", r."value" AS "value_right", r."extra"\nFROM "left" AS l',
+    );
+  });
+
+  it('picks a free name when the renamed column already exists', () => {
+    const sql = compileJoin(
+      { kind: 'join', left: 'a', right: 'b', type: 'CROSS', keys: [] },
+      ['x', 'x_b'],
+      ['x'],
+    );
+    expect(sql).toContain('r."x" AS "x_b_2"');
+  });
+
   it('allows a cross join when it was asked for explicitly', () => {
     const sql = compileJoin({ kind: 'join', left: 'a', right: 'b', type: 'CROSS', keys: [] });
     expect(sql).toBe('SELECT l.*, r.*\nFROM "a" AS l\nCROSS JOIN "b" AS r');

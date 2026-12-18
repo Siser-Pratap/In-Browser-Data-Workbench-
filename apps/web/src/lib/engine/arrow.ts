@@ -10,10 +10,10 @@ import {
 import type { ColumnSchema, QueryResult } from './types';
 import { kindForDuckDbType } from './types';
 
-/** A thing you can read rows out of positionally — an Arrow Table or batch. */
+/** A thing you can read columns out of positionally — an Arrow Table or batch. */
 interface RowSource {
   numRows: number;
-  get(index: number): Record<string, unknown> | null;
+  getChildAt(index: number): { get(row: number): unknown } | null;
 }
 
 /**
@@ -84,13 +84,15 @@ function appendRows(
   { columns, converters }: ReadPlan,
   maxRows: number,
 ): void {
+  // Read by column *position*, not name. A row object is keyed by name, so two
+  // columns called `id` (as `SELECT l.*, r.*` produces) collapse into one and
+  // the grid shows the same value twice.
+  const vectors = columns.map((_, index) => source.getChildAt(index));
   for (let i = 0; i < source.numRows && into.length < maxRows; i++) {
-    const row = source.get(i);
-    if (!row) continue;
     into.push(
-      columns.map((column, index) => {
+      vectors.map((vector, index) => {
         const convert = converters[index] ?? normalizeValue;
-        return convert(row[column.name]);
+        return convert(vector ? vector.get(i) : null);
       }),
     );
   }

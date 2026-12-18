@@ -28,6 +28,7 @@ export function WorkspaceSwitcher() {
   const lastSavedAt = useCloudStore((state) => state.lastSavedAt);
   const conflict = useCloudStore((state) => state.conflict);
   const open = useCloudStore((state) => state.open);
+  const hasUnsavedWork = useCloudStore((state) => state.hasUnsavedWork);
   const save = useCloudStore((state) => state.save);
   const create = useCloudStore((state) => state.create);
 
@@ -43,9 +44,21 @@ export function WorkspaceSwitcher() {
       label: workspace.name,
       detail: workspace.id === activeId ? 'open' : undefined,
       onSelect: () => {
-        void open(workspace.id)
-          .then(() => toast.success(`Opened ${workspace.name}`))
-          .catch((error: unknown) => toast.error(message(error)));
+        void (async () => {
+          // Opening replaces open tabs and dashboards, so ask first when that
+          // would throw away work that isn't saved anywhere.
+          if (
+            (await hasUnsavedWork()) &&
+            !window.confirm(
+              `Open "${workspace.name}"? It replaces your open queries and dashboards, ` +
+                'and you have changes that are not saved to the cloud.',
+            )
+          ) {
+            return;
+          }
+          await open(workspace.id);
+          toast.success(`Opened ${workspace.name}`);
+        })().catch((error: unknown) => toast.error(message(error)));
       },
     })),
     { label: 'New workspace…', onSelect: () => setCreating(true) },

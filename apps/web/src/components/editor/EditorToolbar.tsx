@@ -18,8 +18,12 @@ import { useHistoryStore } from '@/stores/history';
 interface Props {
   sql: string;
   running: boolean;
+  /** Stop was pressed and the query is still going. */
+  stopping?: boolean;
   onRun: () => void;
   onCancel: () => void;
+  /** Kill the engine when Stop doesn't take; tables are reloaded from disk. */
+  onForceStop?: () => void;
   onFormat: () => void;
   onOpenInEditor: (sql: string) => void;
 }
@@ -31,7 +35,16 @@ const TRANSFORMS: { kind: TransformKind; label: string }[] = [
   { kind: 'join', label: 'Join two tables…' },
 ];
 
-export function EditorToolbar({ sql, running, onRun, onCancel, onFormat, onOpenInEditor }: Props) {
+export function EditorToolbar({
+  sql,
+  running,
+  stopping = false,
+  onRun,
+  onCancel,
+  onForceStop,
+  onFormat,
+  onOpenInEditor,
+}: Props) {
   const activeTable = useDatasetStore((state) => state.activeTable);
   const datasets = useDatasetStore((state) => state.datasets);
   const addSnippet = useHistoryStore((state) => state.addSnippet);
@@ -47,7 +60,26 @@ export function EditorToolbar({ sql, running, onRun, onCancel, onFormat, onOpenI
 
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1">
-      {running ? (
+      {running && stopping && onForceStop ? (
+        // Some queries can't be interrupted mid-step; after a Stop that hasn't
+        // taken, offer the heavy option rather than leaving the user stuck.
+        <Button
+          variant="danger"
+          size="sm"
+          icon={<Square className="size-3" />}
+          onClick={() => {
+            const ok = window.confirm(
+              'Force stop restarts the query engine. Every running query ends, and ' +
+                'imported files are reloaded from browser storage. Tables created ' +
+                'with SQL in this session will be lost. Continue?',
+            );
+            if (ok) onForceStop();
+          }}
+          title="Stopping… Force stop restarts the query engine"
+        >
+          Force stop
+        </Button>
+      ) : running ? (
         <Button
           variant="danger"
           size="sm"

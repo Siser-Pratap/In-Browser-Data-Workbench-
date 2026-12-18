@@ -42,8 +42,8 @@ export class DataEngine {
   private connection: AsyncDuckDBConnection | null = null;
   private worker: Worker | null = null;
   private booting: Promise<void> | null = null;
-  /** The connection with a streamed query in flight, if any — see `cancel`. */
-  private streaming: AsyncDuckDBConnection | null = null;
+  /** Streamed queries in flight, each on its own connection — see `runQuery`. */
+  private running = new Set<RunningQuery>();
 
   /** Which DuckDB bundle the browser actually got, for the status bar. */
   bundleName = '';
@@ -155,59 +155,140 @@ export class DataEngine {
    * arrive incrementally, the row cap can stop the read early, and `cancel()`
    * can abort it mid-scan.
    */
-  async runQuery(sql: string, maxRows = MAX_RESULT_ROWS): Promise<QueryResult> {
-    const connection = this.requireConnection();
+  async runQuery(
+    sql: string,
+    maxRows = MAX_RESULT_ROWS,
+    signal?: AbortSignal,
+  ): Promise<QueryResult> {
+    this.requireConnection();
+    const db = this.db!;
     const started = performance.now();
 
-    const reader = await connection.send(sql);
-    this.streaming = connection;
-    const batches: RecordBatch[] = [];
-    let rows = 0;
-    try {
-      // `send` hands back a reader that has not read its schema message yet, so
-      // `reader.schema` is undefined until it's opened. Guarded rather than
-      // unconditional because opening twice would consume a message.
-      if (!reader.schema) await reader.open();
+    // Each streamed query gets its own connection. DuckDB allows one pending
+    // query per connection, so when they shared one, starting a second query
+    // (another tab, a dashboard, the AI analyst) made the first fail.
+    const entry: RunningQuery = {
+      connection: null,
+      cancelRequested: false,
+      cancelConfirmed: false,
+      cancelling: null,
+      kill: () => undefined,
+    };
+    const killed = new Promise<never>((_, reject) => {
+      entry.kill = reject;
+    });
+    // `kill` may reject with nobody awaiting yet; don't report that as unhandled.
+    killed.catch(() => undefined);
+    this.running.add(entry);
 
-      for await (const batch of reader) {
-        batches.push(batch);
-        rows += batch.numRows;
-        if (rows >= maxRows) {
-          // Stop pulling, and tell DuckDB to stop producing — otherwise the
-          // rest of the scan runs to completion for results nobody will read.
-          await connection.cancelSent().catch(() => undefined);
-          break;
+    const onAbort = () => void this.cancelEntry(entry);
+    if (signal?.aborted) entry.cancelRequested = true;
+    signal?.addEventListener('abort', onAbort);
+
+    const work = async (): Promise<QueryResult> => {
+      const connection = await db.connect();
+      entry.connection = connection;
+      const batches: RecordBatch[] = [];
+      let rows = 0;
+      let reader: Awaited<ReturnType<AsyncDuckDBConnection['send']>> | null = null;
+      try {
+        // The connection is recorded *before* `send`: `send` itself runs the
+        // query until its first results, and Stop must be able to reach it then.
+        if (entry.cancelRequested) {
+          return { ...emptyResult(performance.now() - started), cancelled: true };
         }
+        reader = await connection.send(sql);
+
+        // `send` hands back a reader that has not read its schema message yet, so
+        // `reader.schema` is undefined until it's opened. Guarded rather than
+        // unconditional because opening twice would consume a message.
+        if (!reader.schema) await reader.open();
+
+        for await (const batch of reader) {
+          batches.push(batch);
+          rows += batch.numRows;
+          if (rows >= maxRows) {
+            // Stop pulling, and tell DuckDB to stop producing — otherwise the
+            // rest of the scan runs to completion for results nobody will read.
+            await connection.cancelSent().catch(() => undefined);
+            break;
+          }
+          if (entry.cancelConfirmed) break;
+        }
+      } catch (error) {
+        // A query DuckDB abandoned at the user's request isn't a failure. The
+        // query can fail before the cancel request itself answers, so wait for
+        // that answer before deciding.
+        if (entry.cancelling) await entry.cancelling;
+        if (!entry.cancelConfirmed) throw error;
       }
+
+      const elapsedMs = performance.now() - started;
+      const cancelled = entry.cancelConfirmed;
+      // A statement with no result at all (DDL, or a cancellation that landed
+      // before the schema did) has no columns to describe.
+      const schema = reader?.schema ?? batches[0]?.schema;
+      if (!schema) return { ...emptyResult(elapsedMs), cancelled };
+      return { ...batchesToResult(schema, batches, elapsedMs, maxRows), cancelled };
+    };
+
+    try {
+      return await Promise.race([work(), killed]);
     } finally {
-      this.streaming = null;
+      signal?.removeEventListener('abort', onAbort);
+      this.running.delete(entry);
+      // Not awaited: after a forced stop the worker is gone and this would
+      // never settle.
+      void entry.connection?.close().catch(() => undefined);
     }
-
-    const elapsedMs = performance.now() - started;
-    // A statement with no result at all (DDL, or a cancellation that landed
-    // before the schema did) has no columns to describe.
-    const schema = reader.schema ?? batches[0]?.schema;
-    if (!schema) return { columns: [], rows: [], rowCount: 0, elapsedMs };
-
-    return batchesToResult(schema, batches, elapsedMs, maxRows);
   }
 
   /**
-   * Ask DuckDB to abandon the in-flight streamed query.
+   * Ask DuckDB to abandon every in-flight streamed query.
    *
-   * Returns false when there was nothing to cancel. The awaiting `runQuery`
-   * still resolves — with however many batches arrived — rather than rejecting,
-   * because a cancelled query has produced a real (partial) answer, and the
-   * caller decides whether to show it.
+   * Prefer passing an `AbortSignal` to `runQuery`, which stops just that one.
+   * Returns true when DuckDB confirmed at least one cancellation. The awaiting
+   * `runQuery` still resolves — with however many batches arrived and
+   * `cancelled: true` — rather than rejecting, because a cancelled query has
+   * produced a real (partial) answer, and the caller decides whether to show it.
    */
   async cancel(): Promise<boolean> {
-    const connection = this.streaming;
+    const results = await Promise.all([...this.running].map((entry) => this.cancelEntry(entry)));
+    return results.some(Boolean);
+  }
+
+  private async cancelEntry(entry: RunningQuery): Promise<boolean> {
+    entry.cancelRequested = true;
+    const connection = entry.connection;
     if (!connection) return false;
-    return connection.cancelSent().catch(() => false);
+    // DuckDB answers false when there was nothing pending to cancel: the query
+    // had already finished, so its result is complete and not "partial".
+    entry.cancelling = connection.cancelSent().then(
+      (confirmed) => {
+        if (confirmed) entry.cancelConfirmed = true;
+        return confirmed;
+      },
+      () => false,
+    );
+    return entry.cancelling;
+  }
+
+  /**
+   * Stop everything now, for a query DuckDB can't interrupt.
+   *
+   * Some operators (a large cross join, say) run inside a single step of the
+   * worker, so a cancel request waits behind them. This terminates the worker
+   * instead: every running query rejects with `QueryKilledError`, and the
+   * engine has to be booted again, with its tables re-imported by the caller.
+   */
+  async forceStop(): Promise<void> {
+    for (const entry of this.running) entry.kill(new QueryKilledError());
+    this.running.clear();
+    await this.dispose({ force: true });
   }
 
   get isQueryRunning(): boolean {
-    return this.streaming !== null;
+    return this.running.size > 0;
   }
 
   /**
@@ -457,15 +538,18 @@ export class DataEngine {
   }
 
   /** Tear everything down — used by "clear workspace" and in tests. */
-  async dispose(): Promise<void> {
-    await this.connection?.close().catch(() => undefined);
+  async dispose({ force = false }: { force?: boolean } = {}): Promise<void> {
+    // A busy worker answers messages only once its current step finishes, so
+    // a forced stop must not wait for `close` before terminating it.
+    if (!force) await this.connection?.close().catch(() => undefined);
     await this.db?.terminate().catch(() => undefined);
     this.worker?.terminate();
     this.connection = null;
     this.db = null;
     this.worker = null;
     this.booting = null;
-    this.streaming = null;
+    for (const entry of this.running) entry.kill(new QueryKilledError());
+    this.running.clear();
   }
 }
 
@@ -551,6 +635,37 @@ async function preloadExtensions(
 let singleton: DataEngine | null = null;
 
 /** The process-wide engine. */
+/** A streamed query in flight — see `DataEngine.runQuery`. */
+interface RunningQuery {
+  connection: AsyncDuckDBConnection | null;
+  /** The user asked to stop. */
+  cancelRequested: boolean;
+  /** DuckDB confirmed it abandoned the query, so its rows are partial. */
+  cancelConfirmed: boolean;
+  /** The cancel request in flight, if any. */
+  cancelling: Promise<boolean> | null;
+  /** Reject the query's promise immediately (forced stop). */
+  kill: (error: Error) => void;
+}
+
+/** Thrown into queries that a forced stop cut off. */
+export class QueryKilledError extends Error {
+  constructor() {
+    super('The query was force-stopped.');
+    this.name = 'QueryKilledError';
+  }
+}
+
+function emptyResult(elapsedMs: number): QueryResult {
+  return { columns: [], rows: [], rowCount: 0, elapsedMs };
+}
+
+/** Force-stop the singleton and drop it, so the next `getEngine` boots fresh. */
+export async function forceStopEngine(): Promise<void> {
+  await singleton?.forceStop();
+  singleton = null;
+}
+
 export function getEngine(): DataEngine {
   singleton ??= new DataEngine();
   return singleton;

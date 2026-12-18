@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { decimalWordsToValue, normalizeValue } from './arrow';
+import { Field, Int32, RecordBatch, Schema, Struct, Table, Utf8, makeData, makeVector, vectorFromArray } from 'apache-arrow';
+
+import { arrowToResult, decimalWordsToValue, normalizeValue } from './arrow';
 
 describe('normalizeValue', () => {
   it('passes primitives through', () => {
@@ -56,5 +58,28 @@ describe('decimalWordsToValue', () => {
   it('keeps values beyond 2^53 exact as text', () => {
     // 2^64 = 18446744073709551616
     expect(decimalWordsToValue(new Uint32Array([0, 0, 1, 0]), 0)).toBe('18446744073709551616');
+  });
+});
+
+describe('arrowToResult', () => {
+  it('keeps columns that share a name apart (SELECT l.*, r.*)', () => {
+    const fields = [
+      new Field('id', new Int32()),
+      new Field('value', new Utf8()),
+      new Field('id', new Int32()),
+      new Field('value', new Utf8()),
+    ];
+    const children = [
+      makeVector(Int32Array.from([1])).data[0]!,
+      vectorFromArray(['left'], new Utf8()).data[0]!,
+      makeVector(Int32Array.from([1])).data[0]!,
+      vectorFromArray(['right'], new Utf8()).data[0]!,
+    ];
+    const data = makeData({ type: new Struct(fields), length: 1, nullCount: 0, children });
+    const table = new Table([new RecordBatch(new Schema(fields), data)]);
+
+    const result = arrowToResult(table, 0);
+    expect(result.columns.map((column) => column.name)).toEqual(['id', 'value', 'id', 'value']);
+    expect(result.rows).toEqual([[1, 'left', 1, 'right']]);
   });
 });

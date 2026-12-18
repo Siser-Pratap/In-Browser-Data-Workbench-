@@ -28,6 +28,7 @@ export function SqlWorkbench() {
   const setChart = useTabsStore((state) => state.setChart);
   const runTab = useTabsStore((state) => state.runTab);
   const cancelTab = useTabsStore((state) => state.cancelTab);
+  const forceStop = useTabsStore((state) => state.forceStop);
 
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const activeRuntime = active ? runtime[active.id] : undefined;
@@ -52,8 +53,10 @@ export function SqlWorkbench() {
             <EditorToolbar
               sql={active.sql}
               running={activeRuntime?.status === 'running'}
+              stopping={activeRuntime?.stopping === true}
               onRun={() => void runTab(active.id)}
               onCancel={() => void cancelTab(active.id)}
+              onForceStop={() => void forceStop()}
               onFormat={() => setSql(active.id, formatSql(active.sql))}
               onOpenInEditor={(sql) => openTab({ sql })}
             />
