@@ -287,7 +287,7 @@ function RenameTableDialog({
   async function rename() {
     setBusy(true);
     try {
-      await getEngine().renameTable(table, name.trim());
+      await useDatasetStore.getState().renameDataset(table, name.trim());
       toast.success(`Renamed to ${name.trim()}`);
       onRenamed();
     } catch (error) {

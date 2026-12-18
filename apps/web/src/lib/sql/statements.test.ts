@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isSingleStatement, splitStatements, statementAt } from './statements';
+import { isSingleStatement, splitStatements, statementAt, isReadOnlyStatement } from './statements';
 
 describe('splitStatements', () => {
   it('splits on top-level semicolons', () => {
@@ -82,5 +82,43 @@ describe('isSingleStatement', () => {
 
   it('is false once there are two', () => {
     expect(isSingleStatement('SELECT 1; SELECT 2')).toBe(false);
+  });
+});
+
+describe('comments and backslashes', () => {
+  it('does not count a trailing comment as a statement', () => {
+    expect(splitStatements('SELECT 1; -- note').map((s) => s.sql)).toEqual(['SELECT 1']);
+    expect(splitStatements('SELECT 1;\n/* done */\n').map((s) => s.sql)).toEqual(['SELECT 1']);
+  });
+
+  it('treats backslash as an ordinary character in strings', () => {
+    expect(splitStatements("SELECT 'C:\\'; SELECT 2").map((s) => s.sql)).toEqual([
+      "SELECT 'C:\\'",
+      'SELECT 2',
+    ]);
+  });
+});
+
+describe('isReadOnlyStatement', () => {
+  it.each([
+    'SELECT 1',
+    '  -- comment\nselect * from t',
+    'WITH a AS (SELECT 1) SELECT * FROM a',
+    '(SELECT 1) UNION (SELECT 2)',
+    'DESCRIBE t',
+    'FROM t',
+  ])('%s reads', (sql) => {
+    expect(isReadOnlyStatement(sql)).toBe(true);
+  });
+
+  it.each([
+    'CREATE TABLE t AS SELECT 1',
+    'create or replace table t as select 1',
+    'DROP TABLE t',
+    'ALTER TABLE t RENAME TO u',
+    'INSERT INTO t VALUES (1)',
+    'WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a',
+  ])('%s changes tables', (sql) => {
+    expect(isReadOnlyStatement(sql)).toBe(false);
   });
 });

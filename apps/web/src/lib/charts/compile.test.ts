@@ -134,12 +134,13 @@ describe('compileChart', () => {
       expect(sql).toContain(`WHERE "region" = 'North'`);
     });
 
-    it('injects a date range', () => {
+    it('injects a date range that includes all of the last day', () => {
       const sql = compileChart(spec(), [
         { kind: 'date-range', column: 'order_date', from: '2024-01-01', to: '2024-12-31' },
       ]);
       expect(sql).toContain(
-        `WHERE "order_date" BETWEEN '2024-01-01'::TIMESTAMP AND '2024-12-31'::TIMESTAMP`,
+        `WHERE "order_date" >= '2024-01-01'::TIMESTAMP ` +
+          `AND "order_date" < '2024-12-31'::TIMESTAMP + INTERVAL 1 DAY`,
       );
     });
 

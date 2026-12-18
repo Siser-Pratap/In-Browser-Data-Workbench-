@@ -3,12 +3,14 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
-import type { ChartSpec } from '@/lib/charts/spec';
+import { retargetChart, type ChartSpec } from '@/lib/charts/spec';
 import { getEngine } from '@/lib/engine/engine';
 import type { QueryResult } from '@/lib/engine/types';
 import { parseSqlError, type ParsedSqlError } from '@/lib/sql/errors';
+import { isReadOnlyStatement } from '@/lib/sql/statements';
 import { track } from '@/lib/telemetry/telemetry';
 import { newId } from '@/lib/utils/id';
+import { useCatalogStore } from './catalog';
 import { useDatasetStore } from './datasets';
 import { useHistoryStore } from './history';
 
@@ -174,6 +176,15 @@ export const useTabsStore = create<TabsState>()(
           // grid can label those rows as partial rather than passing them off as
           // the whole answer.
           const result = await getEngine().runQuery(statement, undefined, controller.signal);
+          // A CREATE / DROP / ALTER changes the table list the sidebar, editor
+          // autocomplete and charts read from.
+          if (!isReadOnlyStatement(statement)) void useCatalogStore.getState().refresh();
+          // Keep the tab's chart on the query that produced the grid.
+          const chart = get().tabs.find((item) => item.id === id)?.chart;
+          if (chart && result.columns.length > 0) {
+            const retargeted = retargetChart(chart, statement, result.columns);
+            if (retargeted !== chart) get().setChart(id, retargeted);
+          }
           patchRuntime(set, id, {
             status: 'done',
             result,

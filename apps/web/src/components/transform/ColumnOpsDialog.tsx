@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { CONTROL_CLASS, Field } from '@/components/ui/Field';
-import { getEngine } from '@/lib/engine/engine';
+import { useDatasetStore } from '@/stores/datasets';
 import type { ColumnSchema } from '@/lib/engine/types';
 import {
   CAST_TARGET_TYPES,
@@ -78,7 +78,7 @@ export function ColumnOpsDialog({
     if (!sql) return;
     setBusy(true);
     try {
-      await getEngine().exec(sql);
+      await useDatasetStore.getState().applyTableChange(table, sql);
       toast.success(`${LABELS[operation]} applied to ${table}`);
       onApplied();
     } catch (error) {

@@ -206,36 +206,43 @@ The AI validator skips table functions, so `SELECT * FROM read_csv('https://…'
 ## Medium: web app
 
 ### 16. Dashboard filters break charts without that column
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Browser** · [DashboardView.tsx:234](apps/web/src/components/dashboards/DashboardView.tsx#L234)
 
 Filtering by `region` makes a chart without `region` show an error. It should be left unfiltered, as the code comments say. `filtersFor` exists but is only used for the "filtered" badge, and there it checks the wrong column names. Dashboard exports have the same problem (read). **Fix:** apply `filtersFor` to the source query's columns before compiling.
 
 ### 17. Date filters leave out most of the last day
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Run** · [compile.ts:139](apps/web/src/lib/charts/compile.ts#L139)
 
 A range of 30–31 January returned 25 hourly rows instead of 48, because "To" means midnight at the start of that day. **Fix:** use `>= from AND < to + 1 day`.
 
 ### 18. Excel dates can shift by a day
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Run** · [xlsx.ts](apps/web/src/lib/files/xlsx.ts)
 
 With the computer set to India time, a cell showing 1 January 2024 is imported as `2023-12-31T18:29:50Z`. New York gives 5 a.m. on the correct day; UTC is correct. **Fix:** build the date from its local parts instead of calling `toISOString()`.
 
 ### 19. Text-only CSVs lose their header row
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Browser** · [csv.ts](apps/web/src/lib/files/csv.ts)
 
 `name,city / Asha,Pune` imports with columns `column0, column1` and the header as a data row. The header check requires a number in row two, and the wrong guess overrides DuckDB's own detection. **Fix:** let DuckDB decide unless the user changes the checkbox.
 
 ### 20. The chart keeps showing the old query
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Browser** · [ResultsPanel.tsx:184](apps/web/src/components/results/ResultsPanel.tsx#L184)
 
 After a tab's query is edited and re-run, its chart still uses the first query. The grid and chart disagree, and the column pickers go blank. **Fix:** update the chart's query on each successful run, and reset columns that no longer exist.
 
 ### 21. Renaming a table breaks its preview and is undone by a reload
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Browser** · [SchemaExplorer.tsx:290](apps/web/src/components/schema/SchemaExplorer.tsx#L290)
 
 The preview stays on "Loading preview…" forever, and after a reload the old name is back. Only the engine is told about the rename. Column edits are lost on reload in the same way (read). **Fix:** update the dataset list, active table and stored manifest together.
 
 ### 22. New tables don't appear, and vanish on reload
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Browser** · [tabs.ts:144](apps/web/src/stores/tabs.ts#L144), [tools.ts:122](apps/web/src/lib/ai/tools.ts#L122)
 
 After `CREATE TABLE … AS`, the table is missing from the sidebar, because running a query never refreshes the table list. The analyst has the same problem: it expects no result columns, but DuckDB returns a `Count` column. Derived tables are also gone after a reload, with no warning. **Fix:** refresh the list after any statement that isn't a plain `SELECT`. See enhancement 5 for saving them.
@@ -246,6 +253,7 @@ After `CREATE TABLE … AS`, the table is missing from the sidebar, because runn
 `SELECT 1; SELECT 2` gives "PendingQuery can only take a single statement". The Run button also ignores selected text, although its tooltip says it runs the selection; only the keyboard shortcut does (read, [SqlWorkbench.tsx:55](apps/web/src/components/workbench/SqlWorkbench.tsx#L55)).
 
 ### 24. A comment at the end of a query breaks export and charts
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Browser** (export), **Run** (charts) · [engine.ts:447](apps/web/src/lib/engine/engine.ts#L447), [engine.ts:475](apps/web/src/lib/engine/engine.ts#L475)
 
 Exporting `SELECT * FROM t -- note` fails because the comment hides the closing bracket. Charts fail when a comment follows the semicolon. **Fix:** put the closing bracket on a new line, and strip trailing comments along with the semicolon.
@@ -353,7 +361,7 @@ A rejected sign-up returns the submitted password in the response body, where lo
 | 53 | Sign-out doesn't clear the cookie when a cookie domain is set | [auth.py:91](apps/api/src/app/routers/auth.py#L91) | Read |
 | 54 | Two simultaneous sign-ups with one email return a 500 | [auth_service.py:61](apps/api/src/app/services/auth_service.py#L61) | Read |
 | 55 | With `JWT_SECRET` unset, each worker process signs tokens with a different key | [main.py:43](apps/api/src/app/main.py#L43) | Read |
-| 56 | The statement splitter treats `\` as an escape, so `'C:\'; …` splits wrongly. Nothing uses it yet | [statements.ts](apps/web/src/lib/sql/statements.ts) | Run |
+| 56 | The statement splitter treats `\` as an escape, so `'C:\'; …` splits wrongly. Nothing uses it yet. **Fixed** | [statements.ts](apps/web/src/lib/sql/statements.ts) | Run |
 | 57 | The AI router is included twice, and `/healthz` and `cors_origins` are defined twice | [main.py:139](apps/api/src/app/main.py#L139) | Read |
 
 ## New since the audit

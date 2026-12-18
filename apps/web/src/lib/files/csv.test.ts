@@ -47,6 +47,10 @@ describe('sniffCsv', () => {
     expect(sniffCsv('1,2,3\n4,5,6').hasHeader).toBe(false);
   });
 
+  it('treats a text header above text-only rows as a header', () => {
+    expect(sniffCsv('name,city\nAsha,Pune\nRavi,Delhi').hasHeader).toBe(true);
+  });
+
   it('returns empty for blank input', () => {
     expect(sniffCsv('').preview).toEqual([]);
   });

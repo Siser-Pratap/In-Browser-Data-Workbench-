@@ -145,9 +145,14 @@ function renderFilters(filters: DashboardFilter[]): string {
   const predicates = filters.map((filter) => {
     const column = quoteIdent(filter.column);
     if (filter.kind === 'equals') return `${column} = ${quoteLiteral(filter.value)}`;
+    // "To" is a whole day: a plain date means up to the end of that day, not
+    // its first instant, so 30–31 January includes all of the 31st.
+    const upper = /^\d{4}-\d{2}-\d{2}$/.test(filter.to.trim())
+      ? `< ${quoteLiteral(filter.to)}::TIMESTAMP + INTERVAL 1 DAY`
+      : `<= ${quoteLiteral(filter.to)}::TIMESTAMP`;
     return (
-      `${column} BETWEEN ${quoteLiteral(filter.from)}::TIMESTAMP ` +
-      `AND ${quoteLiteral(filter.to)}::TIMESTAMP`
+      `${column} >= ${quoteLiteral(filter.from)}::TIMESTAMP ` +
+      `AND ${column} ${upper}`
     );
   });
   return `\nWHERE ${predicates.join('\n  AND ')}`;

@@ -22,6 +22,12 @@ export interface PersistedDataset {
   options: ImportOptions;
   /** Filename inside the OPFS datasets directory. */
   blobName: string;
+  /**
+   * Changes made to the table after import (renames, column edits), as SQL to
+   * replay in order on restore. `options.table` stays the name the file is
+   * imported under; `info.table` is the current name.
+   */
+  edits?: string[];
 }
 
 export function isOpfsSupported(): boolean {

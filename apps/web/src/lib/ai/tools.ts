@@ -22,6 +22,7 @@
  *    deliberately compact shape, and `budget()` is the last resort.
  */
 
+import { isReadOnlyStatement } from '@/lib/sql/statements';
 import { getEngine } from '@/lib/engine/engine';
 import type { ClientToolResult } from '@/lib/api/types';
 import type { ToolCallEvent } from '@/lib/api/ai';
@@ -117,9 +118,10 @@ async function dispatch(call: ToolCallEvent, context: ToolContext): Promise<unkn
       // CREATE TABLE ... AS), so no second guard here — just execution.
       const result = await engine.runQuery(sql, MAX_TOOL_ROWS);
 
-      // A CTAS returns no columns; report the new table rather than "0 rows",
-      // which reads to the model as an empty result and prompts a retry.
-      if (result.columns.length === 0) {
+      // A CTAS returns a one-row `Count` result (rows written), not a table;
+      // report the new table rather than a number, which reads to the model as
+      // the answer and prompts confusion or a retry.
+      if (result.columns.length === 0 || !isReadOnlyStatement(sql)) {
         context.onCatalogChanged?.();
         return { ok: true, note: 'Statement executed. Any table it created now exists.' };
       }

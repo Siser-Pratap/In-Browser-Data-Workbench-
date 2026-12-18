@@ -14,6 +14,7 @@ import type {
   SupportedFormat,
 } from './types';
 import { kindForDuckDbType, quoteIdent, quoteLiteral } from './types';
+import { splitStatements } from '@/lib/sql/statements';
 
 /**
  * How many rows a user-written query may materialise into the grid.
@@ -410,6 +411,14 @@ export class DataEngine {
     );
   }
 
+  /** The column names a query returns, without running it to completion. */
+  async queryColumns(sql: string): Promise<string[]> {
+    const result = await this.requireConnection().query(
+      `SELECT * FROM (\n${stripTrailingSemicolon(sql)}\n) AS q LIMIT 0`,
+    );
+    return result.schema.fields.map((field) => field.name);
+  }
+
   /**
    * Every table and column DuckDB currently knows about.
    *
@@ -529,7 +538,7 @@ export class DataEngine {
     await db.registerEmptyFileBuffer(virtualName);
     try {
       await this.exec(
-        `COPY (${stripTrailingSemicolon(sql)}) TO ${quoteLiteral(virtualName)} ${COPY_OPTIONS[format]}`,
+        `COPY (\n${stripTrailingSemicolon(sql)}\n) TO ${quoteLiteral(virtualName)} ${COPY_OPTIONS[format]}`,
       );
       return await db.copyFileToBuffer(virtualName);
     } finally {
@@ -559,8 +568,15 @@ const COPY_OPTIONS: Record<ExportFormat, string> = {
   parquet: '(FORMAT PARQUET, COMPRESSION zstd)',
 };
 
-/** `COPY (…) TO` wraps the query in parens, where a trailing `;` is a syntax error. */
+/**
+ * Make one statement safe to wrap in parentheses (`COPY (…) TO`, a chart's
+ * `WITH source AS (…)`): drop the trailing `;` and anything after it that is
+ * only comments. Callers also put the closing parenthesis on its own line, so
+ * a `-- comment` on the statement's last line can't swallow it.
+ */
 export function stripTrailingSemicolon(sql: string): string {
+  const statements = splitStatements(sql);
+  if (statements.length === 1) return statements[0]!.sql;
   return sql.trim().replace(/;+\s*$/, '');
 }
 

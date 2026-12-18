@@ -50,3 +50,25 @@ describe('spreadsheet reading', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });
+
+describe('Excel dates', () => {
+  const zones = ['UTC', 'Asia/Kolkata', 'America/New_York', 'Pacific/Auckland'];
+
+  it.each(zones)('keep the day the cell shows in %s', async (zone) => {
+    const previous = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      const book = XLSX.utils.book_new();
+      // A date cell for 1 January 2024 (serial 45292), as Excel stores it.
+      const sheet = XLSX.utils.aoa_to_sheet([['day'], [45292]]);
+      sheet['A2'] = { t: 'n', v: 45292, z: 'yyyy-mm-dd' };
+      XLSX.utils.book_append_sheet(book, sheet, 'S');
+      const data = new Uint8Array(
+        XLSX.write(book, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer,
+      );
+      expect(await readSheetRows(data)).toEqual([{ day: '2024-01-01 00:00:00' }]);
+    } finally {
+      process.env.TZ = previous;
+    }
+  });
+});

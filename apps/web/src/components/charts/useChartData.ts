@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 
-import { compileChart, type DashboardFilter } from '@/lib/charts/compile';
+import { compileChart, filtersFor, type DashboardFilter } from '@/lib/charts/compile';
 import type { ChartSpec } from '@/lib/charts/spec';
 import { getEngine } from '@/lib/engine/engine';
 import type { QueryResult } from '@/lib/engine/types';
@@ -14,6 +14,26 @@ export interface ChartData {
   result: QueryResult | null;
   error: string | null;
   loading: boolean;
+  /** The dashboard filters this chart's query has columns for, and so uses. */
+  applied: DashboardFilter[];
+}
+
+/**
+ * The SQL for a chart under dashboard filters.
+ *
+ * A dashboard's charts don't all have every filtered column, and a predicate
+ * on a missing column is an error. So the filters are narrowed to the columns
+ * the chart's *source query* returns (not its compiled output, which only has
+ * `x`/`y`/`series`), and a chart without the column is left unfiltered.
+ */
+export async function compileForDashboard(
+  spec: ChartSpec,
+  filters: DashboardFilter[],
+): Promise<{ sql: string; applied: DashboardFilter[] }> {
+  if (filters.length === 0) return { sql: compileChart(spec), applied: [] };
+  const columns = await getEngine().queryColumns(spec.query);
+  const applied = filtersFor(filters, columns);
+  return { sql: compileChart(spec, applied), applied };
 }
 
 /**
@@ -30,6 +50,7 @@ export function useChartData(spec: ChartSpec, filters: DashboardFilter[] = []): 
     sql: string;
     result: QueryResult | null;
     error: string | null;
+    applied: DashboardFilter[];
   } | null>(null);
 
   /**
@@ -57,13 +78,18 @@ export function useChartData(spec: ChartSpec, filters: DashboardFilter[] = []): 
     let cancelled = false;
 
     void (async () => {
+      let applied: DashboardFilter[] = [];
       try {
-        const result = await getEngine().runQuery(sql);
-        if (!cancelled) setOutcome({ sql, result, error: null });
+        // `sql` (with every filter) identifies the request; what runs has only
+        // the filters this chart's query can take.
+        const compiled = await compileForDashboard(spec, filters);
+        applied = compiled.applied;
+        const result = await getEngine().runQuery(compiled.sql);
+        if (!cancelled) setOutcome({ sql, result, error: null, applied });
       } catch (error) {
         if (!cancelled) {
           const parsed = parseSqlError(error);
-          setOutcome({ sql, result: null, error: `${parsed.title}: ${parsed.detail}` });
+          setOutcome({ sql, result: null, error: `${parsed.title}: ${parsed.detail}`, applied });
         }
       }
     })();
@@ -71,9 +97,13 @@ export function useChartData(spec: ChartSpec, filters: DashboardFilter[] = []): 
     return () => {
       cancelled = true;
     };
+    // `spec` and `filters` are fully described by `sql`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sql, catalog]);
 
-  if (compileError) return { sql: null, result: null, error: compileError, loading: false };
+  if (compileError) {
+    return { sql: null, result: null, error: compileError, loading: false, applied: [] };
+  }
 
   const current = outcome?.sql === sql ? outcome : null;
   return {
@@ -81,5 +111,6 @@ export function useChartData(spec: ChartSpec, filters: DashboardFilter[] = []): 
     result: current?.result ?? null,
     error: current?.error ?? null,
     loading: current === null,
+    applied: current?.applied ?? [],
   };
 }

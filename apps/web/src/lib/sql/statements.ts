@@ -76,12 +76,30 @@ export function isSingleStatement(buffer: string): boolean {
 
 function push(into: Statement[], buffer: string, start: number, end: number): void {
   const raw = buffer.slice(start, end);
-  if (raw.trim().length === 0) return;
+  // Whitespace or comments alone (`SELECT 1; -- note`) are not a statement.
+  if (onlyComments(raw)) return;
   // Report the trimmed span so cursor lookups don't land on leading whitespace
   // that belongs to the previous statement.
   const leading = raw.length - raw.trimStart().length;
   const trailing = raw.length - raw.trimEnd().length;
   into.push({ sql: raw.trim(), start: start + leading, end: end - trailing });
+}
+
+function onlyComments(text: string): boolean {
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index]!;
+    if (/\s/.test(char)) {
+      index += 1;
+    } else if (char === '-' && text[index + 1] === '-') {
+      index = skipTo(text, index, '\n');
+    } else if (char === '/' && text[index + 1] === '*') {
+      index = skipTo(text, index + 2, '*/');
+    } else {
+      return false;
+    }
+  }
+  return true;
 }
 
 function skipTo(buffer: string, from: number, terminator: string): number {
@@ -90,12 +108,10 @@ function skipTo(buffer: string, from: number, terminator: string): number {
 }
 
 function skipQuoted(buffer: string, from: number, quote: string): number {
+  // Backslash is an ordinary character in DuckDB strings ('C:\' is a complete
+  // literal); only a doubled quote escapes one.
   let index = from + 1;
   while (index < buffer.length) {
-    if (buffer[index] === '\\') {
-      index += 2;
-      continue;
-    }
     if (buffer[index] === quote) {
       // A doubled quote is an escaped quote, not the end of the literal.
       if (buffer[index + 1] === quote) {
@@ -107,4 +123,27 @@ function skipQuoted(buffer: string, from: number, quote: string): number {
     index += 1;
   }
   return buffer.length;
+}
+
+/**
+ * True when a statement only reads (SELECT, WITH … SELECT, DESCRIBE, …), so
+ * running it can't have added, removed or changed a table.
+ */
+export function isReadOnlyStatement(sql: string): boolean {
+  let text = sql;
+  // Drop leading comments and whitespace before looking at the keyword.
+  for (;;) {
+    const trimmed = text.trimStart();
+    if (trimmed.startsWith('--')) text = trimmed.slice(skipTo(trimmed, 0, '\n'));
+    else if (trimmed.startsWith('/*')) text = trimmed.slice(skipTo(trimmed, 2, '*/'));
+    else {
+      text = trimmed;
+      break;
+    }
+  }
+  const keyword = /^\(*\s*([a-z]+)/i.exec(text)?.[1]?.toLowerCase() ?? '';
+  if (keyword === 'with') return !/\b(insert|update|delete|create|drop|alter)\b/i.test(text);
+  return ['select', 'from', 'values', 'table', 'describe', 'show', 'explain', 'summarize'].includes(
+    keyword,
+  );
 }
