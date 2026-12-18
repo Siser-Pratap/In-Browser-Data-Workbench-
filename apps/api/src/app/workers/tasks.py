@@ -177,9 +177,10 @@ async def purge_soft_deleted(db: AsyncSession, job: Job, deps: TaskDeps) -> dict
             await db.execute(select(Dataset).where(Dataset.workspace_id == workspace.id))
         ).scalars()
         for dataset in datasets:
-            if dataset.storage_key:
-                deps.storage.delete(dataset.storage_key)
-                purged_objects += 1
+            for key in (dataset.storage_key, dataset.pending_storage_key):
+                if key:
+                    deps.storage.delete(key)
+                    purged_objects += 1
         await db.delete(workspace)
 
     await db.commit()
@@ -208,8 +209,21 @@ async def cleanup_orphaned_uploads(db: AsyncSession, job: Job, deps: TaskDeps) -
     for dataset in stale:
         deps.storage.delete(dataset.storage_key or "")
         dataset.storage_key = None
+    # Uploads reserved but never completed; the dataset's own file stays.
+    pending = list(
+        (
+            await db.execute(
+                select(Dataset).where(
+                    Dataset.pending_storage_key.is_not(None), Dataset.updated_at < cutoff
+                )
+            )
+        ).scalars()
+    )
+    for dataset in pending:
+        deps.storage.delete(dataset.pending_storage_key or "")
+        dataset.pending_storage_key = None
     await db.commit()
-    return {"uploads_cleaned": len(stale)}
+    return {"uploads_cleaned": len(stale) + len(pending)}
 
 
 async def roll_up_usage(db: AsyncSession, job: Job, deps: TaskDeps) -> dict[str, Any]:

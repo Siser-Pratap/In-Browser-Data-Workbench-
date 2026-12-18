@@ -20,7 +20,7 @@ from ..schemas.workspace import (
     UsageResponse,
 )
 from ..services.permissions import NotVisible, require
-from ..services.storage_service import ALLOWED_EXTENSIONS, InvalidUpload
+from ..services.storage_service import ALLOWED_EXTENSIONS, InvalidUpload, extension_of
 from ..services.workspace_service import touch
 from .serializers import to_dataset_response
 
@@ -77,16 +77,15 @@ async def create_upload_url(
     key = storage.build_key(workspace.id, dataset.id, ext)
     url = storage.presign_put(key, body.content_type or ALLOWED_EXTENSIONS[ext])
 
-    # Re-uploading replaces the file: drop the object the dataset used to point
-    # at, or it lingers in the bucket with nothing referencing it.
-    if dataset.storage_key and dataset.storage_key != key:
-        storage.delete(dataset.storage_key)
-
-    # Recorded now so upload-complete knows which object to verify; the dataset
-    # stays `local_only` until the bytes are confirmed to have landed.
-    dataset.storage_key = key
-    dataset.source_filename = body.filename
-    dataset.format = ext
+    # The new file is only reserved here; the dataset keeps pointing at its
+    # current file until upload-complete confirms the new one landed. An
+    # earlier upload that never completed is replaced.
+    if dataset.pending_storage_key and dataset.pending_storage_key != key:
+        storage.delete(dataset.pending_storage_key)
+    dataset.pending_storage_key = key
+    if dataset.storage_mode != "uploaded":
+        # Nothing stored yet, so nothing to keep consistent with.
+        dataset.source_filename = body.filename
     await db.commit()
 
     return UploadUrlResponse(
@@ -114,24 +113,46 @@ async def complete_upload(
     workspace = await service.get(db, workspace_id)
     require("write", workspace, user)
     dataset = await load_dataset(db, workspace, dataset_id)
-    if not dataset.storage_key:
+    if not dataset.pending_storage_key:
+        if dataset.storage_mode == "uploaded" and dataset.storage_key:
+            # A retried upload-complete: the file is already counted, so
+            # report it again rather than failing or counting it twice.
+            return to_dataset_response(dataset)
         raise InvalidUpload("No upload was started for this dataset")
+    key = dataset.pending_storage_key
+
+    def discard(message: str) -> InvalidUpload:
+        storage.delete(key)
+        dataset.pending_storage_key = None
+        return InvalidUpload(message)
 
     # Trust the object store, not the client, for what actually landed.
-    actual = storage.head(dataset.storage_key)
-    if body.checksum and actual["checksum"] and body.checksum != actual["checksum"]:
-        storage.delete(dataset.storage_key)
-        dataset.storage_key = None
+    actual = storage.head(key)
+    if actual["byte_size"] > storage.max_file_bytes:
+        error = discard(f"File exceeds the {storage.max_file_bytes} byte limit")
         await db.commit()
-        raise InvalidUpload("Checksum mismatch; the upload was discarded")
+        raise error
+    if body.checksum and actual["checksum"] and body.checksum != actual["checksum"]:
+        error = discard("Checksum mismatch; the upload was discarded")
+        await db.commit()
+        raise error
 
-    await service.check_quota(db, user, actual["byte_size"])
+    # The file being replaced stops counting once the new one is in.
+    await service.check_quota(db, user, actual["byte_size"], replacing=dataset)
 
+    previous = dataset.storage_key
+    dataset.storage_key = key
+    dataset.pending_storage_key = None
+    dataset.format = extension_of(key)
+    if body.filename:
+        dataset.source_filename = body.filename
     dataset.byte_size = actual["byte_size"]
     dataset.checksum = actual["checksum"]
     dataset.storage_mode = "uploaded"
     touch(workspace)
     await db.commit()
+    if previous and previous != key:
+        storage.delete(previous)
     await db.refresh(dataset)
     return to_dataset_response(dataset)
 

@@ -300,6 +300,7 @@ If the first save fails, the user still sees "Created". If creation itself fails
 ## Medium: API
 
 ### 31. Emails are never sent
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests: emails go out over SMTP once `SMTP_HOST` (and its companions in `.env.example`) is set, and the web app has `/verify-email` and `/reset-password` pages. Without SMTP nothing is delivered; development logs the links, and the in-memory outbox is capped at 20.
 **Run** · [email_service.py:19](apps/api/src/app/services/email_service.py#L19)
 
 Verification and password-reset emails are only logged, without the link, so a user who forgets their password can't recover the account. The links also point to `/verify-email` and `/reset-password`, and the web app has no such pages. Every message, including its reset token, stays in memory until the process restarts.
@@ -325,6 +326,7 @@ Jobs left as "running" or "queued" by a crash are never cleaned up. Two of them,
 When the job finishes, its status changes from "cancelled" to "succeeded". **Fix:** check for cancellation before recording the result, and interrupt the query.
 
 ### 35. Storage limits and cleanup have gaps
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests. Adds migration 0006 (`datasets.pending_storage_key`): a re-upload is held there until it completes.
 **Run** unless noted · [datasets.py](apps/api/src/app/routers/datasets.py), [workspace_service.py](apps/api/src/app/services/workspace_service.py), [workspace_children.py](apps/api/src/app/routers/workspace_children.py)
 
 - **Size limit:** a 9,000-byte file was accepted with a 5,000-byte limit after declaring 10 bytes.

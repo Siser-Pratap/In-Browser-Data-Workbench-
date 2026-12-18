@@ -77,7 +77,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    settings_email = EmailService(settings.frontend_base_url)
+    settings_email = EmailService(
+        settings.frontend_base_url,
+        smtp_host=settings.smtp_host,
+        smtp_port=settings.smtp_port,
+        smtp_username=settings.smtp_username,
+        smtp_password=settings.smtp_password,
+        smtp_from=settings.smtp_from,
+        smtp_starttls=settings.smtp_starttls,
+        log_links=settings.is_development,
+    )
     app.state.settings = settings
     app.state.db = database
     app.state.rate_limiter = RateLimiter()

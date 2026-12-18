@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     access_token_ttl_seconds: int = 15 * 60
     refresh_token_ttl_seconds: int = 30 * 24 * 60 * 60
     email_verification_ttl_seconds: int = 24 * 60 * 60
+    # Outbound mail. Without SMTP_HOST, verification and reset emails can't be
+    # delivered (in development their links are logged instead).
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
     password_reset_ttl_seconds: int = 60 * 60
 
     refresh_cookie_name: str = "workbench_refresh"

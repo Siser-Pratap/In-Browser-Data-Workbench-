@@ -12,7 +12,7 @@ from fastapi import APIRouter, Header, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..core.deps import CurrentUser, DbSession, OptionalUser, Workspaces
+from ..core.deps import CurrentUser, DbSession, OptionalUser, Storage, Workspaces
 from ..db.models import Chart, Dashboard, Dataset, Query, Workspace
 from ..schemas.workspace import (
     ChartIn,
@@ -40,11 +40,13 @@ ShareTokenHeader = Annotated[str | None, Header(alias="X-Share-Token")]
 
 def _apply_dataset(row: Dataset, body: DatasetIn) -> None:
     row.name = body.name
-    row.source_filename = body.source_filename
-    row.format = body.format
     row.schema_json = body.dataset_schema
     row.row_count = body.row_count
-    row.byte_size = body.byte_size
+    # Measured by the server for an uploaded file, and counted toward the quota.
+    if row.storage_mode != "uploaded":
+        row.source_filename = body.source_filename
+        row.format = body.format
+        row.byte_size = body.byte_size
 
 
 def _apply_query(row: Query, body: QueryIn) -> None:
@@ -173,13 +175,22 @@ def _register(path: str, model, schema_in, response_model, apply, serialize, nam
         user: CurrentUser,
         db: DbSession,
         service: Workspaces,
+        storage: Storage,
     ):
         workspace = await service.get(db, workspace_id)
         require("write", workspace, user)
         row = await _child(db, model, workspace, child_id)
+        # A dataset's stored file goes with it; nothing else would ever
+        # reference it again.
+        stored = (
+            [row.storage_key, row.pending_storage_key] if isinstance(row, Dataset) else []
+        )
         await db.delete(row)
         touch(workspace)
         await db.commit()
+        for key in stored:
+            if key:
+                storage.delete(key)
         return Response(status_code=204)
 
 

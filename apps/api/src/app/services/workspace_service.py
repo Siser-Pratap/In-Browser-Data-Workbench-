@@ -287,11 +287,15 @@ class WorkspaceService:
                 row = Dataset(workspace_id=workspace.id, id=_uuid_or_none(item.id) or uuid.uuid4())
                 db.add(row)
             row.name = item.name
-            row.source_filename = item.source_filename
-            row.format = item.format
             row.schema_json = item.dataset_schema
             row.row_count = item.row_count
-            row.byte_size = item.byte_size
+            # An uploaded file's size, name and format were measured when it
+            # landed and count toward the quota: the client doesn't get to
+            # restate them (the web app sends no size at all).
+            if row.storage_mode != "uploaded":
+                row.source_filename = item.source_filename
+                row.format = item.format
+                row.byte_size = item.byte_size
             seen.add(row.id)
         for row_id, row in existing.items():
             # Never drop an uploaded dataset from a snapshot save: the client may
@@ -486,8 +490,19 @@ class WorkspaceService:
         used, count = (await db.execute(stmt)).one()
         return int(used or 0), int(count or 0)
 
-    async def check_quota(self, db: AsyncSession, user: User, additional_bytes: int) -> None:
+    async def check_quota(
+        self,
+        db: AsyncSession,
+        user: User,
+        additional_bytes: int,
+        *,
+        replacing: Dataset | None = None,
+    ) -> None:
+        """Raise unless `additional_bytes` more fit. A file `replacing` an
+        uploaded dataset's current one frees that one's bytes."""
         used, _ = await self.used_bytes(db, user)
+        if replacing is not None and replacing.storage_mode == "uploaded":
+            used -= replacing.byte_size or 0
         if used + additional_bytes > self.storage_quota_bytes:
             raise QuotaExceeded(
                 f"Upload would exceed your {self.storage_quota_bytes} byte storage quota"

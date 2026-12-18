@@ -21,7 +21,7 @@ from ..core.security import (
     verify_password,
     verify_signed_token,
 )
-from ..db.models import Dataset, OAuthAccount, RefreshToken, User, Workspace
+from ..db.models import Dataset, Job, OAuthAccount, RefreshToken, User, Workspace
 from .email_service import EmailService
 from .errors import (
     AccountInactive,
@@ -206,16 +206,25 @@ class AuthService:
             ).scalars()
         )
         if storage is not None and workspaces:
-            keys = (
+            rows = (
                 await db.execute(
-                    select(Dataset.storage_key).where(
-                        Dataset.workspace_id.in_([w.id for w in workspaces]),
-                        Dataset.storage_key.is_not(None),
+                    select(Dataset.storage_key, Dataset.pending_storage_key).where(
+                        Dataset.workspace_id.in_([w.id for w in workspaces])
                     )
                 )
-            ).scalars()
-            for key in keys:
-                storage.delete(key)
+            ).all()
+            for row in rows:
+                for key in row:
+                    if key:
+                        storage.delete(key)
+        # Server-compute results are the user's data too.
+        jobs = list((await db.execute(select(Job).where(Job.user_id == user.id))).scalars())
+        if storage is not None:
+            for job in jobs:
+                key = (job.result or {}).get("result_key")
+                if key:
+                    storage.delete(key)
+        await db.execute(delete(Job).where(Job.user_id == user.id))
 
         await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
         await db.execute(delete(OAuthAccount).where(OAuthAccount.user_id == user.id))

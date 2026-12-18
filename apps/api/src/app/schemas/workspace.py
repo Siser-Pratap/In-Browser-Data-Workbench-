@@ -190,6 +190,9 @@ class UploadUrlResponse(BaseModel):
 
 class UploadCompleteRequest(BaseModel):
     checksum: str | None = Field(default=None, max_length=128)
+    # The uploaded file's name; recorded only once the upload completes, so an
+    # abandoned re-upload doesn't relabel the stored file.
+    filename: str | None = Field(default=None, min_length=1, max_length=500)
     byte_size: int | None = Field(default=None, ge=0)
 
 

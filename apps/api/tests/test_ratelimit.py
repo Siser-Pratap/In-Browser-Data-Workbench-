@@ -79,7 +79,7 @@ def test_stale_windows_are_evicted_instead_of_accumulating():
     ("path", "payload"),
     [
         ("/api/v1/auth/verify-email", {"token": "x"}),
-        ("/api/v1/auth/password/reset", {"token": "x", "new_password": "whatever12"}),
+        ("/api/v1/auth/password/reset", {"token": "x", "password": "whatever12"}),
     ],
 )
 def test_token_guessing_endpoints_are_limited(client, path, payload):

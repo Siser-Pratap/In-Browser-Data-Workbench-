@@ -58,3 +58,23 @@ export async function requestPasswordReset(email: string): Promise<void> {
     noRetry: true,
   });
 }
+
+/** Confirm an email address with the token from the verification email. */
+export async function verifyEmail(token: string): Promise<User> {
+  return request<User>('/auth/verify-email', {
+    method: 'POST',
+    body: { token },
+    anonymous: true,
+    noRetry: true,
+  });
+}
+
+/** Set a new password with the token from the reset email. */
+export async function resetPassword(token: string, newPassword: string): Promise<void> {
+  await request<unknown>('/auth/password/reset', {
+    method: 'POST',
+    body: { token, password: newPassword },
+    anonymous: true,
+    noRetry: true,
+  });
+}

@@ -180,7 +180,7 @@ def test_logout_revokes_refresh(client):
 def test_forgot_password_is_uniform_for_unknown_email(client):
     resp = client.post("/api/v1/auth/password/forgot", json={"email": "nobody@example.com"})
     assert resp.status_code == 200
-    assert client.app.state.email_service.sent == []
+    assert len(client.app.state.email_service.sent) == 0
 
 
 def test_password_reset_flow(client):
@@ -313,3 +313,57 @@ def test_nan_in_a_request_is_a_422_not_a_500(client):
         headers={"content-type": "application/json"},
     )
     assert resp.status_code == 422
+
+
+# -- email delivery -----------------------------------------------------------
+
+
+def test_emails_are_delivered_over_smtp_when_configured(monkeypatch):
+    from app.services import email_service as module
+
+    delivered = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            self.host, self.port = host, port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def starttls(self):
+            delivered.append("starttls")
+
+        def login(self, user, password):
+            delivered.append(("login", user))
+
+        def send_message(self, message):
+            delivered.append(message)
+
+    monkeypatch.setattr(module.smtplib, "SMTP", FakeSMTP)
+    service = module.EmailService(
+        "https://app.test/",
+        smtp_host="smtp.test",
+        smtp_username="mailer",
+        smtp_password="pw",
+        smtp_from="Workbench <no-reply@app.test>",
+    )
+    service.send_password_reset("user@example.com", "tok123")
+
+    message = delivered[-1]
+    assert delivered[:2] == ["starttls", ("login", "mailer")]
+    assert message["To"] == "user@example.com"
+    assert "https://app.test/reset-password?token=tok123" in message.get_content()
+    # Delivered mail isn't also kept in memory.
+    assert len(service.sent) == 0
+
+
+def test_the_undelivered_outbox_is_bounded():
+    from app.services.email_service import EmailService
+
+    service = EmailService("https://app.test")
+    for i in range(100):
+        service.send_verification(f"u{i}@example.com", "t")
+    assert len(service.sent) == 20
