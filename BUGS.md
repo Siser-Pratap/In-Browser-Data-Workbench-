@@ -195,6 +195,8 @@ The AI validator skips table functions, so `SELECT * FROM read_csv('https://…'
 **Fix:** reject table functions except `range`, `generate_series` and `unnest`, as the server guard does.
 
 ### 15. The spreadsheet library has known vulnerabilities
+**Fixed** on branch `claude/clever-turing-4m7s1x`: upgraded to `xlsx` 0.20.3 from SheetJS's site, with tests.
+
 **Read** · [package.json:42](apps/web/package.json#L42)
 
 `xlsx` 0.18.5 is affected by CVE-2023-30533 (prototype pollution, fixed in 0.19.3) and [CVE-2024-22363](https://cdn.sheetjs.com/advisories/CVE-2024-22363.html) (slow regular expressions, fixed in 0.20.2). It parses files that users open. [The npm package is no longer maintained](https://advisories.gitlab.com/pkg/npm/xlsx/CVE-2024-22363/), so the fix has to come from SheetJS's own download site.
