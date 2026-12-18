@@ -195,10 +195,20 @@ export class DataEngine {
       try {
         // The connection is recorded *before* `send`: `send` itself runs the
         // query until its first results, and Stop must be able to reach it then.
+        // A script runs its statements in order on this one connection, so a
+        // `SET` or temporary table carries over; the grid shows the last one.
+        // DuckDB can only stream (and cancel) a single statement, so the earlier
+        // ones run to completion, with Stop checked between them.
+        const statements = splitStatements(sql).map((statement) => statement.sql);
+        const last = statements.pop() ?? sql;
+        for (const statement of statements) {
+          if (entry.cancelRequested) break;
+          await connection.query(statement);
+        }
         if (entry.cancelRequested) {
           return { ...emptyResult(performance.now() - started), cancelled: true };
         }
-        reader = await connection.send(sql);
+        reader = await connection.send(last);
 
         // `send` hands back a reader that has not read its schema message yet, so
         // `reader.schema` is undefined until it's opened. Guarded rather than

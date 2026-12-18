@@ -86,7 +86,8 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
           ? await engine.importJsonRows(options.table, await readSheetRows(bytes, options.sheet))
           : await engine.importFile(bytes, options);
     } catch (error) {
-      // Don't leave a file behind that only exists to fail again on reload.
+      // Only this attempt's file goes: any earlier copy of the table stays
+      // stored, and still loads on the next reload.
       if (persisted) await opfs.deleteFile(blobName);
       throw error;
     }
@@ -101,11 +102,17 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
     };
 
     if (persisted) {
+      // Point the manifest at the new file first, then drop the one it
+      // replaces: a failure in between leaves an orphan, never a lost table.
       const manifest = await opfs.readManifest();
+      const replaced = manifest.filter((entry) => entry.info.table === info.table);
       await opfs.writeManifest([
         ...manifest.filter((entry) => entry.info.table !== info.table),
         { info, options, blobName },
       ]);
+      for (const entry of replaced) {
+        if (entry.blobName !== blobName) await opfs.deleteFile(entry.blobName);
+      }
     }
 
     track('file.import');

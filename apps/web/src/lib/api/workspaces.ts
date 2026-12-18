@@ -9,6 +9,7 @@
  * two functions read the response headers rather than just the body.
  */
 
+import { ApiError } from './problem';
 import { request, requestWithResponse } from './client';
 import type {
   ShareResponse,
@@ -80,6 +81,16 @@ export async function shareWorkspace(id: string, includeData: boolean): Promise<
     method: 'POST',
     body: { include_data: includeData },
   });
+}
+
+/** The workspace's current share link, or null when it has none. */
+export async function getWorkspaceShare(id: string): Promise<ShareResponse | null> {
+  try {
+    return await request<ShareResponse>(`/workspaces/${id}/share`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 export async function unshareWorkspace(id: string): Promise<void> {

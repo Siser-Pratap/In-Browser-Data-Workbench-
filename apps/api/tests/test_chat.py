@@ -172,6 +172,35 @@ def test_valid_run_sql_pauses_for_client_then_resumes(settings):
     assert resume_events[-1]["type"] == "done"
 
 
+def test_new_message_closes_a_stopped_tool_turn(settings):
+    # The user pressed Stop while the browser was running t1; their next
+    # question must not be refused, and t1 must be answered as cancelled.
+    model = ScriptedModel(
+        [
+            [tool_block("t1", "run_sql", {"sql": "SELECT COUNT(*) FROM sales"})],
+            [text_block("Sure, a new question.")],
+        ]
+    )
+    client = make_client(settings, model)
+    session_id = create_session(client)
+    first = sse_events(
+        client.post(f"/api/v1/ai/chat/{session_id}/message", json={"content": "count"}).text
+    )
+    assert first[-1] == {"type": "awaiting_tools"}
+
+    second = sse_events(
+        client.post(f"/api/v1/ai/chat/{session_id}/message", json={"content": "other"}).text
+    )
+    assert not any(e["type"] == "error" for e in second)
+    assert second[-1]["type"] == "done"
+
+    session = client.app.state.chat_service.sessions._sessions[session_id]
+    closing = session.messages[-2]["parts"]
+    assert closing[0]["function_response"]["id"] == "t1"
+    assert "Cancelled" in closing[0]["function_response"]["response"]["error"]
+    assert closing[-1] == {"text": "other"}
+
+
 def test_invalid_sql_is_resolved_server_side_without_client(settings):
     # First turn: a mutating query (rejected server-side) -> model self-corrects
     # in the second turn without any client round-trip.

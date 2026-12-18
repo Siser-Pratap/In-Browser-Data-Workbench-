@@ -38,6 +38,13 @@ export function insertAtCursor(text: string): boolean {
   return true;
 }
 
+/** The selected text in the active editor, or undefined when nothing is selected. */
+export function activeSelection(): string | undefined {
+  const selection = active?.getSelection();
+  if (!active || !selection || selection.isEmpty()) return undefined;
+  return active.getModel()?.getValueInRange(selection).trim() || undefined;
+}
+
 export function focusEditor(): void {
   active?.focus();
 }

@@ -17,7 +17,7 @@ from ..schemas.workspace import (
     WorkspaceResponse,
     WorkspaceUpdate,
 )
-from ..services.permissions import require
+from ..services.permissions import NotVisible, require
 from ..services.workspace_service import version_of
 from .serializers import to_snapshot_response, to_workspace_response
 
@@ -156,6 +156,28 @@ async def share_workspace(
     )
     return ShareResponse(
         share_token=workspace.share_token or "",
+        share_url=service.share_url(workspace),
+        include_data=workspace.share_includes_data,
+    )
+
+
+@router.get(
+    "/{workspace_id}/share",
+    response_model=ShareResponse,
+    operation_id="getWorkspaceShare",
+    responses={404: {"description": "The workspace has no share link."}},
+)
+async def get_workspace_share(
+    workspace_id: str, user: CurrentUser, db: DbSession, service: Workspaces
+) -> ShareResponse:
+    """The current share link, so the owner can copy or revoke it without
+    creating a new one (which would cut off everyone holding the old link)."""
+    workspace = await service.get(db, workspace_id)
+    require("share", workspace, user)
+    if not workspace.share_token:
+        raise NotVisible("This workspace has no share link.")
+    return ShareResponse(
+        share_token=workspace.share_token,
         share_url=service.share_url(workspace),
         include_data=workspace.share_includes_data,
     )

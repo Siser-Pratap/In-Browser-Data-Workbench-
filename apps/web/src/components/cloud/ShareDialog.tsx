@@ -1,13 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Copy, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import type { ShareResponse, Workspace } from '@/lib/api/types';
-import { shareWorkspace, unshareWorkspace } from '@/lib/api/workspaces';
+import { getWorkspaceShare, shareWorkspace, unshareWorkspace } from '@/lib/api/workspaces';
 import { track } from '@/lib/telemetry/telemetry';
 
 /**
@@ -31,6 +31,30 @@ export function ShareDialog({
   const [share, setShare] = useState<ShareResponse | null>(null);
   const [includeData, setIncludeData] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Until the current link has loaded, "Create link" would rotate it and cut
+  // off everyone already holding it, so the dialog waits.
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    getWorkspaceShare(workspace.id)
+      .then((current) => {
+        if (cancelled) return;
+        setShare(current);
+        if (current) setIncludeData(current.include_data);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          toast.error(error instanceof Error ? error.message : 'Could not load the share link');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.id]);
 
   // The share URL the API returns points at the API's own origin; the page that
   // renders a shared workspace is this app's /w/{token}. Rebuild it here rather
@@ -83,7 +107,7 @@ export function ShareDialog({
             <Button onClick={onClose}>Cancel</Button>
             <Button
               variant="primary"
-              busy={busy}
+              busy={busy || loading}
               icon={<Link2 className="size-3.5" />}
               onClick={() => void create()}
             >

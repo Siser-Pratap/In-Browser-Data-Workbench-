@@ -22,6 +22,7 @@ class FakeConnection {
   }
 
   send = vi.fn(() => this.sent);
+  query = vi.fn(async () => undefined);
 
   async cancelSent(): Promise<boolean> {
     this.fail(new Error('query was interrupted'));
@@ -48,6 +49,22 @@ function engineWith(connections: FakeConnection[]): DataEngine {
 }
 
 describe('DataEngine.runQuery', () => {
+  it('runs a script statement by statement on one connection, streaming the last', async () => {
+    const a = new FakeConnection();
+    const engine = engineWith([a]);
+
+    const run = engine.runQuery("SET threads = 1;\nCREATE TEMP TABLE x AS SELECT ';' AS s;\nSELECT * FROM x; -- done");
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalled());
+
+    expect(a.query.mock.calls).toEqual([
+      ['SET threads = 1'],
+      ["CREATE TEMP TABLE x AS SELECT ';' AS s"],
+    ]);
+    expect(a.send).toHaveBeenCalledWith('SELECT * FROM x');
+    a.complete();
+    await expect(run).resolves.toMatchObject({ cancelled: false });
+  });
+
   it('runs concurrent queries on separate connections', async () => {
     const a = new FakeConnection();
     const b = new FakeConnection();

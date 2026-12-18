@@ -47,16 +47,28 @@ class ChatService:
         self, session_id: str, content: str, user_id: str
     ) -> AsyncIterator[dict]:
         session = self.sessions.get(session_id, user_id)
-        if session.awaiting_tools:
-            yield _error("awaiting_tools", "This turn is waiting for tool results.")
-            return
         if session.turns >= self.settings.ai_chat_max_turns:
             yield _error("turn_limit", "This conversation has reached its message limit.")
             return
 
+        # A new message while tools are outstanding means the user stopped the
+        # last turn. Close it by answering each pending call as cancelled, in the
+        # same user turn as the new message: Gemini expects every function call
+        # to be answered before the conversation goes on.
+        parts: list[dict] = []
+        if session.awaiting_tools:
+            parts = session.partial_results + [
+                _error_result(call_id, name, "Cancelled: the user stopped this turn.")
+                for call_id, name in session.pending_calls.items()
+            ]
+            session.pending_calls = {}
+            session.partial_results = []
+
         session.turns += 1
         session.tool_calls_this_turn = 0
-        session.messages.append(llm.user_text(content))
+        message = llm.user_text(content)
+        message["parts"] = parts + message["parts"]
+        session.messages.append(message)
         async for event in self._run_loop(session, user_id):
             yield event
 

@@ -383,7 +383,7 @@ class WorkspaceService:
         await db.commit()
 
     def share_url(self, workspace: Workspace) -> str:
-        return f"{self.share_base_url}/shared/{workspace.share_token}"
+        return f"{self.share_base_url}/w/{workspace.share_token}"
 
     async def fork(self, db: AsyncSession, source: Workspace, user: User) -> Workspace:
         """Copy a workspace into the caller's account.

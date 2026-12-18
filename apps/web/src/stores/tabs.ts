@@ -7,7 +7,7 @@ import { retargetChart, type ChartSpec } from '@/lib/charts/spec';
 import { getEngine } from '@/lib/engine/engine';
 import type { QueryResult } from '@/lib/engine/types';
 import { parseSqlError, type ParsedSqlError } from '@/lib/sql/errors';
-import { isReadOnlyStatement } from '@/lib/sql/statements';
+import { isReadOnlyStatement, splitStatements } from '@/lib/sql/statements';
 import { track } from '@/lib/telemetry/telemetry';
 import { newId } from '@/lib/utils/id';
 import { useCatalogStore } from './catalog';
@@ -178,11 +178,15 @@ export const useTabsStore = create<TabsState>()(
           const result = await getEngine().runQuery(statement, undefined, controller.signal);
           // A CREATE / DROP / ALTER changes the table list the sidebar, editor
           // autocomplete and charts read from.
-          if (!isReadOnlyStatement(statement)) void useCatalogStore.getState().refresh();
+          if (splitStatements(statement).some((part) => !isReadOnlyStatement(part.sql))) {
+            void useCatalogStore.getState().refresh();
+          }
           // Keep the tab's chart on the query that produced the grid.
           const chart = get().tabs.find((item) => item.id === id)?.chart;
           if (chart && result.columns.length > 0) {
-            const retargeted = retargetChart(chart, statement, result.columns);
+            // The chart reads the statement the grid shows: a script's last one.
+            const shown = splitStatements(statement).at(-1)?.sql ?? statement;
+            const retargeted = retargetChart(chart, shown, result.columns);
             if (retargeted !== chart) get().setChart(id, retargeted);
           }
           patchRuntime(set, id, {

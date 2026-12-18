@@ -248,6 +248,7 @@ The preview stays on "Loading preview…" forever, and after a reload the old na
 After `CREATE TABLE … AS`, the table is missing from the sidebar, because running a query never refreshes the table list. The analyst has the same problem: it expects no result columns, but DuckDB returns a `Count` column. Derived tables are also gone after a reload, with no warning. **Fix:** refresh the list after any statement that isn't a plain `SELECT`. See enhancement 5 for saving them.
 
 ### 23. Scripts with more than one statement fail
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests. Statements before the last run to completion (only the last can be stopped mid-scan).
 **Browser** · [tabs.ts:158](apps/web/src/stores/tabs.ts#L158)
 
 `SELECT 1; SELECT 2` gives "PendingQuery can only take a single statement". The Run button also ignores selected text, although its tooltip says it runs the selection; only the keyboard shortcut does (read, [SqlWorkbench.tsx:55](apps/web/src/components/workbench/SqlWorkbench.tsx#L55)).
@@ -259,31 +260,37 @@ After `CREATE TABLE … AS`, the table is missing from the sidebar, because runn
 Exporting `SELECT * FROM t -- note` fails because the comment hides the closing bracket. Charts fail when a comment follows the semicolon. **Fix:** put the closing bracket on a new line, and strip trailing comments along with the semicolon.
 
 ### 25. Two open tabs can sign the user out
+**Fixed** on branch `claude/clever-turing-4m7s1x` with the Web Locks API, with tests.
 **Browser** · [auth_service.py:132](apps/api/src/app/services/auth_service.py#L132)
 
 Reloading two tabs together makes both use the same refresh token. The second use looks like theft, so the whole session is revoked: one tab signs out at once and the other at its next refresh. **Fix:** share the refresh across tabs with the Web Locks API, or accept a just-used token for a few seconds.
 
 ### 26. The analyst gets stuck after Stop
+**Fixed** on branch `claude/clever-turing-4m7s1x`: a new message answers the stopped turn's tool calls as cancelled. With tests.
 **Run** (server side) · [analyst.ts:109](apps/web/src/stores/analyst.ts#L109)
 
 If Stop is pressed while the analyst is running queries, every later question gets "This turn is waiting for tool results" until the user starts a new chat. **Fix:** send "cancelled" results on Stop, or let a new message cancel the pending turn.
 
 ### 27. "Fix with AI" can erase the rest of the editor
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Read** · [SqlWorkbench.tsx:84](apps/web/src/components/workbench/SqlWorkbench.tsx#L84)
 
 If only a selection was run, accepting the AI fix or "Put this SQL back in the editor" replaces the whole tab with that fragment. Undo works. Error underlines also use the selection's line numbers, so they land on the wrong line.
 
 ### 28. Managing share links needs a new link
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Browser** (missing option), **Read** (effect) · [ShareDialog.tsx](apps/web/src/components/cloud/ShareDialog.tsx)
 
 Reopening the dialog offers only "Create link". Creating one replaces the old link, so people holding it lose access. There is no way to see or revoke the current link otherwise.
 
 ### 29. A failed re-import deletes the stored copy
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Read** · [datasets.ts](apps/web/src/stores/datasets.ts)
 
 New bytes are written over the old file before the import runs, and the file is deleted if the import fails. The old table works until the next reload, then it is gone. **Fix:** write to a temporary name and swap after success.
 
 ### 30. Creating a workspace hides save failures
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
 **Read** · [WorkspaceSwitcher.tsx:105](apps/web/src/components/cloud/WorkspaceSwitcher.tsx#L105)
 
 If the first save fails, the user still sees "Created". If creation itself fails, no message appears.
@@ -356,7 +363,7 @@ A rejected sign-up returns the submitted password in the response body, where lo
 | 48 | The file picker accepts fewer types than the drop area (`.txt`, `.ndjson`, `.pq`) | [page.tsx:199](apps/web/src/app/page.tsx#L199) | Read |
 | 49 | The preview keeps spinning after an error | [DataGrid.tsx:70](apps/web/src/components/grid/DataGrid.tsx#L70) | Browser |
 | 50 | Only the first 50 cloud workspaces are listed | [workspaces.ts:22](apps/web/src/lib/api/workspaces.ts#L22) | Read |
-| 51 | The API's `share_url` uses `/shared/…`, but the page is `/w/…`; the app works around it | [workspace_service.py](apps/api/src/app/services/workspace_service.py) | Run |
+| 51 | The API's `share_url` uses `/shared/…`, but the page is `/w/…`; the app works around it. **Fixed** | [workspace_service.py](apps/api/src/app/services/workspace_service.py) | Run |
 | 52 | Copying a workspace with a very long name exceeds the 200-character column and should fail on PostgreSQL | [workspace_service.py](apps/api/src/app/services/workspace_service.py) | Read |
 | 53 | Sign-out doesn't clear the cookie when a cookie domain is set | [auth.py:91](apps/api/src/app/routers/auth.py#L91) | Read |
 | 54 | Two simultaneous sign-ups with one email return a 500 | [auth_service.py:61](apps/api/src/app/services/auth_service.py#L61) | Read |
