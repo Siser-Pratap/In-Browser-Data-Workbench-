@@ -146,6 +146,8 @@ Rows are read by column name, so duplicates collapse. The app's own join builder
 **Fix:** read values by column position. Have the join builder rename clashing columns.
 
 ### 11. Text filters fail on `_`, `%` and `\`
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Run** · [transform.ts:128](apps/web/src/lib/sql/transform.ts#L128)
 
 "Contains `user_id`" returned 0 of 72 matching rows; "contains `user`" returned all 72. The filter escapes the underscore with a backslash but never tells DuckDB that backslash is the escape character.
@@ -159,6 +161,8 @@ Rows are read by column name, so duplicates collapse. The app's own join builder
 Bug 12 matters once server compute (S3) is enabled, and bug 13 once OAuth is configured.
 
 ### 12. The server SQL guard can be bypassed
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Run** · [sql_guard.py:88](apps/api/src/app/compute/sql_guard.py#L88), [engine.py:98](apps/api/src/app/compute/engine.py#L98)
 
 The guard collects CTE names from the whole statement and ignores scope. If a nested subquery defines a CTE with the same name as an outer table reference, the outer one is trusted too. DuckDB treats a quoted file path as a table, so a query accepted by the guard read a local file outside its datasets. The same gap should reach S3 objects through the worker's credentials (not tested).
@@ -170,7 +174,11 @@ Three related gaps:
 
 **Fix:** resolve CTEs by scope, allow only known functions, use generated view names, and limit file access with DuckDB's allowed-paths settings. Give the worker credentials for only the objects a job needs.
 
+**Not done in code:** limiting the worker's S3 credentials to the objects a job needs is an infrastructure (IAM) change. The new `allowed_paths` lockdown was tested with local files only, not against S3/MinIO.
+
 ### 13. OAuth sign-in links to unverified accounts
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Run** (linking function only) · [oauth_service.py:44](apps/api/src/app/services/oauth_service.py#L44)
 
 Someone can register with another person's email and their own password. When the real owner later signs in with Google or GitHub, the accounts are linked and the first password still works. Google's `email_verified` value isn't checked, and neither is whether the account is active (read).
@@ -178,6 +186,8 @@ Someone can register with another person's email and their own password. When th
 **Fix:** link only when both emails are verified. Otherwise remove the old password and sessions first.
 
 ### 14. Generated SQL can read outside URLs
+**Fixed** on branch `claude/clever-turing-4m7s1x`, with tests.
+
 **Run** (validator only) · [validator.py:73](apps/api/src/app/ai/validator.py#L73)
 
 The AI validator skips table functions, so `SELECT * FROM read_csv('https://…')` passes as using "known tables". A prompt injection hidden in a data cell could try to send data out through a URL. Whether the request leaves the browser depends on DuckDB-WASM and the browser's cross-origin rules, which I didn't test.

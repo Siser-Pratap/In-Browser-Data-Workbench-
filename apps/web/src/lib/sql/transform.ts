@@ -85,11 +85,11 @@ function renderCondition(condition: FilterCondition, kind: ColumnKind): string {
     case 'is_not_null':
       return `${column} IS NOT NULL`;
     case 'contains':
-      return `${column} ILIKE ${quoteLiteral(`%${escapeLike(condition.value)}%`)}`;
+      return `${column} ILIKE ${quoteLiteral(`%${escapeLike(condition.value)}%`)} ESCAPE '\\'`;
     case 'starts_with':
-      return `${column} ILIKE ${quoteLiteral(`${escapeLike(condition.value)}%`)}`;
+      return `${column} ILIKE ${quoteLiteral(`${escapeLike(condition.value)}%`)} ESCAPE '\\'`;
     case 'ends_with':
-      return `${column} ILIKE ${quoteLiteral(`%${escapeLike(condition.value)}`)}`;
+      return `${column} ILIKE ${quoteLiteral(`%${escapeLike(condition.value)}`)} ESCAPE '\\'`;
     case 'in': {
       const items = condition.value
         .split(',')
@@ -124,7 +124,11 @@ function renderLiteral(value: string, kind: ColumnKind): string {
   return quoteLiteral(trimmed);
 }
 
-/** `%` and `_` are wildcards in LIKE; a user typing them means the characters. */
+/**
+ * `%` and `_` are wildcards in LIKE; a user typing them means the characters.
+ * DuckDB has no default escape character, so every ILIKE that uses this must
+ * also say `ESCAPE '\'`, or the backslashes become literal characters too.
+ */
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
 }

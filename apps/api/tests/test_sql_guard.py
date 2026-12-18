@@ -147,3 +147,74 @@ def test_a_larger_existing_limit_is_capped():
     sql, added = inject_limit("SELECT * FROM orders LIMIT 999999", 1000)
     assert added
     assert sql.endswith("LIMIT 1001")
+
+
+# -- CTE scope (bug 12) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # A CTE defined in a nested subquery does not exist for the outer query.
+        'SELECT * FROM "/etc/passwd" WHERE EXISTS (WITH "/etc/passwd" AS (SELECT 1) SELECT 1)',
+        "SELECT * FROM secret_file, (WITH secret_file AS (SELECT 1) SELECT * FROM secret_file) t",
+        # A CTE can't see the CTEs defined after it.
+        "WITH a AS (SELECT * FROM b), b AS (SELECT * FROM orders) SELECT * FROM a",
+    ],
+)
+def test_cte_names_only_cover_their_own_scope(sql):
+    assert not allowed(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH a AS (SELECT * FROM orders), b AS (SELECT * FROM a) SELECT * FROM b",
+        "SELECT * FROM (WITH t AS (SELECT * FROM orders) SELECT * FROM t) x",
+        "WITH t AS (SELECT * FROM orders) SELECT * FROM (SELECT * FROM t) x",
+        "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) "
+        "SELECT * FROM r",
+        "WITH t AS (SELECT * FROM orders) SELECT * FROM t UNION ALL SELECT * FROM t",
+    ],
+)
+def test_ctes_resolve_within_their_scope(sql):
+    assert allowed(sql), check(sql, TABLES).error
+
+
+def test_qualified_table_names_are_rejected():
+    assert not allowed("SELECT * FROM main.orders")
+    assert not allowed("SELECT * FROM other_db.main.orders")
+
+
+# -- functions (bug 12) --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT current_setting('s3_secret_access_key')",
+        "SELECT current_setting('s3_secret_access_key') FROM orders",
+        "SELECT getenv('AWS_SECRET_ACCESS_KEY')",
+        "SELECT which_secret('s3://bucket/key', 's3')",
+        "SELECT * FROM orders WHERE id IN (SELECT * FROM query('SELECT 1'))",
+        "SELECT read_text('/etc/passwd')",
+        "SELECT * FROM orders WHERE lower(current_setting('home_directory')) = 'x'",
+    ],
+)
+def test_functions_that_read_settings_or_files_are_rejected(sql):
+    assert not allowed(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT lower(region), round(amount, 2), date_trunc('month', day) FROM orders",
+        "SELECT strftime(day, '%Y-%m'), date_part('year', day) FROM orders",
+        "SELECT regexp_replace(name, 'a', 'b'), coalesce(name, '') FROM customers",
+        "SELECT median(amount), quantile_cont(amount, 0.9), string_agg(region, ',') FROM orders",
+        "SELECT list_transform([1, 2], x -> x + 1), list_sum([1, 2])",
+        "SELECT row_number() OVER (PARTITION BY region ORDER BY id) FROM orders",
+    ],
+)
+def test_ordinary_functions_are_allowed(sql):
+    assert allowed(sql), check(sql, TABLES).error

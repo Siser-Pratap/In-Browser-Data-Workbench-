@@ -123,3 +123,30 @@ async def test_each_query_gets_a_fresh_engine(datasets, settings):
     assert first.row_count == 1
     with pytest.raises(SQLRejected):
         await run_query("SELECT * FROM orders", [], EngineSettings(timeout_seconds=10))
+
+
+async def test_duckdb_refuses_other_files_even_if_the_guard_is_bypassed(
+    datasets, settings, tmp_path, monkeypatch
+):
+    """The engine's own lockdown is a second, independent layer (bug 12)."""
+    from app.compute import sql_guard
+
+    outside = tmp_path / "outside.csv"
+    outside.write_text("secret\nvalue\n")
+    monkeypatch.setattr(sql_guard, "check", lambda sql, tables: sql_guard.GuardResult(True))
+
+    for sql in (f"SELECT * FROM read_csv_auto('{outside}')", f"SELECT * FROM '{outside}'"):
+        with pytest.raises(ComputeError):
+            await run_query(sql, datasets, settings)
+
+    # The bound dataset itself still reads.
+    result = await run_query("SELECT count(*) AS n FROM orders", datasets, settings)
+    assert result.row_count == 1
+
+
+async def test_a_dataset_name_with_a_double_quote_stays_one_identifier(orders_csv, settings):
+    name = 'orders" AS SELECT 1; --'
+    datasets = [BoundDataset(name=name, url=orders_csv, format="csv")]
+    escaped = name.replace('"', '""')
+    result = await run_query(f'SELECT count(*) AS n FROM "{escaped}"', datasets, settings)
+    assert result.row_count == 1
