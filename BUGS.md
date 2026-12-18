@@ -359,6 +359,8 @@ A rejected sign-up returns the submitted password in the response body, where lo
 ## New since the audit
 
 ### 58. Generated files are tracked in Git again
+**Fixed** on branch `claude/clever-turing-4m7s1x`: files untracked, ignore rules restored, and the `*.md` rule removed from `apps/api/.gitignore`.
+
 **Run** (checked with Git) · [.gitignore](.gitignore), [apps/api/.gitignore:123](apps/api/.gitignore#L123)
 
 Merging the old `backend` branch into `main` brought back about 129 MB of generated files: `apps/web/.next`, the DuckDB files in `apps/web/public/duckdb`, `test-results` and `tsconfig.tsbuildinfo`. They are listed in `.gitignore`, but Git keeps following files that are already tracked. Builds will show up as changes and cause merge conflicts.
