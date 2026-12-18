@@ -211,8 +211,10 @@ async function copyIntoWorkbench(local: LocalWorkspace): Promise<void> {
     if (query.chart) useTabsStore.getState().setChart(id, query.chart);
   }
 
-  const dashboards = useDashboardStore.getState();
-  await dashboards.replaceAll([...dashboards.dashboards, ...local.dashboards]);
+  // `append` loads the visitor's stored dashboards before adding to them. This
+  // page never loads them itself, so merging into the in-memory list and
+  // replacing storage would have erased the visitor's own dashboards.
+  await useDashboardStore.getState().append(local.dashboards);
 
   const history = useHistoryStore.getState();
   const existing = new Set(history.snippets.map((snippet) => snippet.name));

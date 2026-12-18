@@ -8,9 +8,10 @@ import secrets
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from ..db.models import (
     ActivityLog,
@@ -60,21 +61,26 @@ class IdConflict(AuthError):
 
 
 def version_of(workspace: Workspace) -> str:
-    """Opaque ETag derived from the row's last write.
+    """Opaque ETag derived from the workspace's content version.
 
-    A hash rather than the raw timestamp so clients can't infer anything from
-    it and can't hand-craft a matching value.
+    A hash rather than the raw counter so clients can't infer anything from it
+    and can't hand-craft a matching value. It deliberately ignores
+    `updated_at`, which also moves when a share link is created or revoked:
+    that isn't a change to the content a client saved, so it must not make the
+    client's next save look like a conflict.
     """
-    stamp = workspace.updated_at.isoformat() if workspace.updated_at else "new"
-    return hashlib.sha256(f"{workspace.id}:{stamp}".encode()).hexdigest()[:32]
+    stamp = workspace.content_version or 0
+    return hashlib.sha256(f"{workspace.id}:v{stamp}".encode()).hexdigest()[:32]
 
 
 def touch(workspace: Workspace) -> None:
-    """Bump the version stamp.
+    """Record a change to the workspace's content.
 
-    SQLAlchemy's `onupdate` only fires when a mapped column actually changed; a
-    save that only touched child rows must still invalidate the client's ETag.
+    Bumps the content version (and so the ETag) and the timestamp. SQLAlchemy's
+    `onupdate` only fires when a mapped column actually changed; a save that
+    only touched child rows must still invalidate the client's ETag.
     """
+    workspace.content_version = (workspace.content_version or 0) + 1
     workspace.updated_at = dt.datetime.now(dt.UTC)
 
 
@@ -201,8 +207,10 @@ class WorkspaceService:
         Rows the client didn't send are deleted — the snapshot is the complete
         desired state, which is what makes the local-first save story simple.
         """
-        if if_match is not None and if_match.strip('"') != version_of(workspace):
-            raise VersionConflict("Workspace was modified by another session")
+        if if_match is not None:
+            if if_match.strip('"') != version_of(workspace):
+                raise VersionConflict("Workspace was modified by another session")
+            await self._claim_version(db, workspace)
 
         if body.name is not None:
             workspace.name = body.name
@@ -224,7 +232,11 @@ class WorkspaceService:
             await self._sync_charts(db, workspace, body.charts, query_ids)
             await self._sync_dashboards(db, workspace, body.dashboards)
 
-            touch(workspace)
+            if if_match is None:
+                touch(workspace)
+            else:
+                # `_claim_version` already moved the version in the database.
+                workspace.updated_at = dt.datetime.now(dt.UTC)
             await db.commit()
         except IntegrityError as exc:
             await db.rollback()
@@ -234,6 +246,29 @@ class WorkspaceService:
             ) from exc
         await db.refresh(workspace)
         return await self.load_snapshot(db, workspace)
+
+    async def _claim_version(self, db: AsyncSession, workspace: Workspace) -> None:
+        """Atomically move the content version on from the one the client saw.
+
+        Comparing the ETag in Python and writing later leaves a window where two
+        saves holding the same ETag both pass. A conditional UPDATE closes it:
+        the database applies it to the row only if the version is still the one
+        that was checked, and on PostgreSQL the row lock it takes makes a
+        concurrent save wait, then find the version already moved.
+        """
+        expected = workspace.content_version or 0
+        result = await db.execute(
+            update(Workspace)
+            .where(Workspace.id == workspace.id, Workspace.content_version == expected)
+            .values(content_version=expected + 1)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            await db.rollback()
+            raise VersionConflict("Workspace was modified by another session")
+        # Keep the loaded object in step without a reload, so a later flush
+        # doesn't write the old value back.
+        set_committed_value(workspace, "content_version", expected + 1)
 
     async def _existing(self, db: AsyncSession, model, workspace: Workspace) -> dict:
         rows = (
@@ -335,7 +370,8 @@ class WorkspaceService:
         """Generate or rotate the share token. Rotating invalidates old links."""
         workspace.share_token = secrets.token_urlsafe(32)
         workspace.share_includes_data = include_data
-        touch(workspace)
+        # Not `touch`: sharing doesn't change the content, so it must not change
+        # the ETag and turn the owner's next save into a false conflict.
         await db.commit()
         await db.refresh(workspace)
         return workspace
@@ -344,7 +380,6 @@ class WorkspaceService:
         workspace.share_token = None
         workspace.share_includes_data = False
         workspace.is_public = False
-        touch(workspace)
         await db.commit()
 
     def share_url(self, workspace: Workspace) -> str:

@@ -86,9 +86,11 @@ describe('compileChart', () => {
         options: { ...DEFAULT_OPTIONS, bins: 20 },
       }),
     );
-    expect(sql).toContain('bounds AS (SELECT min("total") AS lo, max("total") AS hi FROM source)');
-    expect(sql).toContain('width_bucket(source."total", bounds.lo, bounds.hi, 20)');
-    expect(sql).toContain('WHERE source."total" IS NOT NULL');
+    expect(sql).toContain('bounds AS (SELECT min("total") AS lo, max("total") AS hi FROM filtered)');
+    // The bundled DuckDB has no width_bucket; the bucket is plain arithmetic.
+    expect(sql).not.toContain('width_bucket');
+    expect(sql).toContain('least(floor((filtered."total" - bounds.lo)');
+    expect(sql).toContain('WHERE filtered."total" IS NOT NULL');
   });
 
   it('clamps an absurd bin count instead of generating invalid SQL', () => {
@@ -99,7 +101,7 @@ describe('compileChart', () => {
         options: { ...DEFAULT_OPTIONS, bins: 100_000 },
       }),
     );
-    expect(sql).toContain(', 200)');
+    expect(sql).toContain('* 200), 200 - 1)');
   });
 
   it('reduces a KPI to a single scalar', () => {
@@ -154,7 +156,7 @@ describe('compileChart', () => {
       expect(sql).toContain(`'O''Hara'`);
     });
 
-    it('filters a histogram through its bounds subquery too, so the axis matches', () => {
+    it('filters both the histogram bounds and the counted rows', () => {
       const sql = compileChart(
         spec({
           type: 'histogram',
@@ -162,7 +164,9 @@ describe('compileChart', () => {
         }),
         [{ kind: 'equals', column: 'region', value: 'North' }],
       );
-      expect(sql).toContain(`FROM source\nWHERE "region" = 'North')`);
+      expect(sql).toContain(`filtered AS (SELECT * FROM source\nWHERE "region" = 'North')`);
+      expect(sql).toContain('FROM filtered)');
+      expect(sql).toContain('FROM filtered, bounds');
     });
   });
 });

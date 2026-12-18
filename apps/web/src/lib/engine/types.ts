@@ -40,6 +40,8 @@ export interface QueryResult {
   elapsedMs: number;
   /** True when the row cap stopped the read before the result was exhausted. */
   truncated?: boolean;
+  /** True when DuckDB confirmed it abandoned the query at the user's request. */
+  cancelled?: boolean;
 }
 
 /** Lazily-computed profile of one column, for the schema explorer popover. */

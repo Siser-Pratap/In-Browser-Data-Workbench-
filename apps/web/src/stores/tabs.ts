@@ -52,9 +52,18 @@ export interface TabRuntime {
    * query that actually made these rows, not whatever is in the editor now.
    */
   ranSql: string | null;
-  /** True when the run was stopped by the user rather than finishing. */
+  /**
+   * True when DuckDB confirmed it stopped the run at the user's request, so the
+   * rows shown are partial. Not set by merely asking: a cancel that arrives
+   * after the query finished leaves a complete answer.
+   */
   cancelled: boolean;
+  /** The user pressed Stop and the query hasn't ended yet. */
+  stopping?: boolean;
 }
+
+/** Each running tab's abort handle, so Stop reaches only that tab's query. */
+const controllers = new Map<string, AbortController>();
 
 const IDLE: TabRuntime = {
   status: 'idle',
@@ -78,6 +87,8 @@ interface TabsState {
   /** Run `sql` if given (a selection), otherwise the tab's whole buffer. */
   runTab: (id: string, sql?: string) => Promise<void>;
   cancelTab: (id: string) => Promise<void>;
+  /** Terminate the engine to end a query that won't stop; reloads saved tables. */
+  forceStop: () => Promise<void>;
   clearAll: () => void;
 }
 
@@ -147,20 +158,29 @@ export const useTabsStore = create<TabsState>()(
         const statement = (sql ?? tab.sql).trim();
         if (!statement) return;
 
-        patchRuntime(set, id, { status: 'running', error: null, cancelled: false });
+        patchRuntime(set, id, {
+          status: 'running',
+          error: null,
+          cancelled: false,
+          stopping: false,
+        });
         const started = performance.now();
+        const controller = new AbortController();
+        controllers.set(id, controller);
 
         try {
           // A cancelled query still resolves — with the batches that arrived
           // before DuckDB stopped. `cancelled` is left set by `cancelTab` so the
           // grid can label those rows as partial rather than passing them off as
           // the whole answer.
-          const result = await getEngine().runQuery(statement);
+          const result = await getEngine().runQuery(statement, undefined, controller.signal);
           patchRuntime(set, id, {
             status: 'done',
             result,
             error: null,
             ranSql: statement,
+            cancelled: result.cancelled === true,
+            stopping: false,
           });
           track('query.run');
           void useHistoryStore.getState().record({
@@ -176,6 +196,7 @@ export const useTabsStore = create<TabsState>()(
             error: parseSqlError(error),
             result: null,
             ranSql: statement,
+            stopping: false,
           });
           track('query.fail');
           void useHistoryStore.getState().record({
@@ -186,15 +207,24 @@ export const useTabsStore = create<TabsState>()(
             error: error instanceof Error ? error.message : String(error),
             tables: tableNames(),
           });
+        } finally {
+          if (controllers.get(id) === controller) controllers.delete(id);
         }
       },
 
       async cancelTab(id) {
-        // Mark first: `runQuery` resolves with the partial result once DuckDB
-        // stops, and the UI should be able to say those rows are incomplete.
+        // Only this tab's query: other tabs and dashboards keep running. The
+        // "partial" label comes from the result, once DuckDB confirms the stop.
         track('query.cancel');
-        patchRuntime(set, id, { cancelled: true });
-        await getEngine().cancel();
+        patchRuntime(set, id, { stopping: true });
+        controllers.get(id)?.abort();
+      },
+
+      async forceStop() {
+        // Terminating the worker ends every running query, in every tab; each
+        // one's `runTab` then lands in its error branch.
+        track('query.force_stop');
+        await useDatasetStore.getState().forceRestart();
       },
 
       clearAll() {

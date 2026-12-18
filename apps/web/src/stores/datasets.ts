@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 
-import { getEngine, resetEngine } from '@/lib/engine/engine';
+import { forceStopEngine, getEngine, resetEngine } from '@/lib/engine/engine';
 import type { DatasetInfo, EngineStatus, ImportOptions } from '@/lib/engine/types';
 import * as opfs from '@/lib/files/opfs';
 import { track } from '@/lib/telemetry/telemetry';
@@ -31,6 +31,11 @@ interface DatasetState {
   setActiveTable: (table: string | null) => void;
   clearWorkspace: () => Promise<void>;
   restoreFromDisk: () => Promise<void>;
+  /**
+   * Kill the engine mid-query and boot a fresh one, re-importing the saved
+   * files. Tables that exist only in memory (made by SQL) are lost.
+   */
+  forceRestart: () => Promise<void>;
 }
 
 export const useDatasetStore = create<DatasetState>((set, get) => ({
@@ -140,6 +145,13 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
    * is in-memory, so its catalogue does not survive a reload. Keeping the
    * original bytes and replaying the import is both simpler and self-healing.
    */
+  async forceRestart() {
+    await forceStopEngine();
+    set({ status: 'idle', error: null, datasets: [] });
+    await get().initEngine();
+    await get().restoreFromDisk();
+  },
+
   async restoreFromDisk() {
     const manifest = await opfs.readManifest();
     if (manifest.length === 0) return;

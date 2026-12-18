@@ -10,10 +10,10 @@ import {
 import type { ColumnSchema, QueryResult } from './types';
 import { kindForDuckDbType } from './types';
 
-/** A thing you can read rows out of positionally — an Arrow Table or batch. */
+/** A thing you can read columns out of positionally — an Arrow Table or batch. */
 interface RowSource {
   numRows: number;
-  get(index: number): Record<string, unknown> | null;
+  getChildAt(index: number): { get(row: number): unknown } | null;
 }
 
 /**
@@ -84,13 +84,15 @@ function appendRows(
   { columns, converters }: ReadPlan,
   maxRows: number,
 ): void {
+  // Read by column *position*, not name. A row object is keyed by name, so two
+  // columns called `id` (as `SELECT l.*, r.*` produces) collapse into one and
+  // the grid shows the same value twice.
+  const vectors = columns.map((_, index) => source.getChildAt(index));
   for (let i = 0; i < source.numRows && into.length < maxRows; i++) {
-    const row = source.get(i);
-    if (!row) continue;
     into.push(
-      columns.map((column, index) => {
+      vectors.map((vector, index) => {
         const convert = converters[index] ?? normalizeValue;
-        return convert(row[column.name]);
+        return convert(vector ? vector.get(i) : null);
       }),
     );
   }
@@ -123,9 +125,44 @@ function converterFor(type: DataType): Converter {
         return epochMs === null ? normalizeValue(value) : isoDateTime(new Date(epochMs));
       };
 
+    case Type.Decimal: {
+      // The engine opens with `castDecimalToDouble`, so DECIMAL and HUGEINT
+      // results normally arrive as plain doubles. This is the fallback for a
+      // connection that doesn't: Arrow hands a decimal out as its raw 32-bit
+      // words, which would otherwise render as "[4 bytes]".
+      const scale = (type as unknown as { scale?: number }).scale ?? 0;
+      return (value) =>
+        ArrayBuffer.isView(value) && !(value instanceof DataView)
+          ? decimalWordsToValue(value as unknown as ArrayLike<number>, scale)
+          : normalizeValue(value);
+    }
+
     default:
       return normalizeValue;
   }
+}
+
+/**
+ * Decode an Arrow decimal (little-endian two's-complement 32-bit words) into a
+ * number when it is exactly representable, or into exact decimal text when it
+ * is not.
+ */
+export function decimalWordsToValue(words: ArrayLike<number>, scale: number): number | string {
+  let unscaled = 0n;
+  for (let i = words.length - 1; i >= 0; i--) {
+    unscaled = (unscaled << 32n) | BigInt((words[i] ?? 0) >>> 0);
+  }
+  const bits = BigInt(words.length * 32);
+  if (words.length > 0 && unscaled >= 1n << (bits - 1n)) unscaled -= 1n << bits;
+
+  const negative = unscaled < 0n;
+  const digits = (negative ? -unscaled : unscaled).toString().padStart(scale + 1, '0');
+  const text =
+    (negative ? '-' : '') +
+    (scale > 0 ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}` : digits);
+
+  const safe = unscaled >= BigInt(Number.MIN_SAFE_INTEGER) && unscaled <= BigInt(Number.MAX_SAFE_INTEGER);
+  return safe ? Number(text) : text;
 }
 
 function toEpochNumber(value: unknown): number | null {

@@ -1,6 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
 
 import { ApiError } from '@/lib/api/problem';
 import { fromSnapshot, toSnapshot, type LocalWorkspace } from '@/lib/api/snapshot';
@@ -38,6 +39,8 @@ export type CloudStatus = 'idle' | 'listing' | 'saving' | 'loading';
 export interface Conflict {
   snapshot: SnapshotIn;
   workspaceId: string;
+  /** Fingerprint of the local work in `snapshot`. */
+  fingerprint?: string;
 }
 
 interface CloudState {
@@ -47,14 +50,28 @@ interface CloudState {
   status: CloudStatus;
   lastSavedAt: number | null;
   conflict: Conflict | null;
+  /**
+   * Fingerprint of local work as of the last save or open, to tell whether
+   * there's anything unsaved. Null when no cloud workspace is open.
+   */
+  savedFingerprint: string | null;
 
   refresh: () => Promise<void>;
   create: (name: string) => Promise<Workspace>;
   save: () => Promise<void>;
+  /** Replace local work with a workspace. Callers check `hasUnsavedWork` first. */
   open: (workspaceId: string) => Promise<void>;
+  /**
+   * Whether opening a workspace would throw away local work: edits since the
+   * last save or open, or, with no workspace open, any queries or dashboards.
+   */
+  hasUnsavedWork: () => Promise<boolean>;
   remove: (workspaceId: string) => Promise<void>;
-  /** Resolve a 409: re-save over the server's version, or discard and reload. */
-  resolveConflict: (choice: 'overwrite' | 'reload') => Promise<void>;
+  /**
+   * Resolve a 409: re-save over the server's version, discard and reload, or
+   * `dismiss` — close the prompt and keep local work unsaved, deciding later.
+   */
+  resolveConflict: (choice: 'overwrite' | 'reload' | 'dismiss') => Promise<void>;
   /** Forget cloud state without touching local work (used on sign-out). */
   reset: () => void;
 }
@@ -73,6 +90,26 @@ export function collectLocal(): LocalWorkspace {
     snippets: useHistoryStore.getState().snippets,
     dashboards: useDashboardStore.getState().dashboards,
   };
+}
+
+/**
+ * `collectLocal`, after making sure dashboards are loaded.
+ *
+ * Dashboards load lazily (when their view opens), so collecting before that
+ * would save a workspace with none — and opening it later would clear the
+ * local copies too.
+ */
+export async function collectLocalLoaded(): Promise<LocalWorkspace> {
+  await useDashboardStore.getState().load();
+  return collectLocal();
+}
+
+/** A short, stable fingerprint of local work, for "is anything unsaved?". */
+function fingerprint(local: LocalWorkspace): string {
+  const text = JSON.stringify(toSnapshot(local));
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = (hash * 33) ^ text.charCodeAt(i);
+  return `${text.length}:${(hash >>> 0).toString(36)}`;
 }
 
 /**
@@ -101,13 +138,16 @@ async function applyLocal(local: LocalWorkspace): Promise<void> {
   }
 }
 
-export const useCloudStore = create<CloudState>()((set, get) => ({
+export const useCloudStore = create<CloudState>()(
+  persist(
+    (set, get) => ({
   workspaces: [],
   activeId: null,
   etag: null,
   status: 'idle',
   lastSavedAt: null,
   conflict: null,
+  savedFingerprint: null,
 
   refresh: async () => {
     set({ status: 'listing' });
@@ -126,6 +166,8 @@ export const useCloudStore = create<CloudState>()((set, get) => ({
       activeId: workspace.id,
       // A brand-new workspace has nothing to be stale against.
       etag: null,
+      // Nothing has been saved to it yet, so all local work counts as unsaved.
+      savedFingerprint: null,
     }));
     track('workspace.cloud_create');
     return workspace;
@@ -135,15 +177,21 @@ export const useCloudStore = create<CloudState>()((set, get) => ({
     const { activeId, etag } = get();
     if (!activeId) throw new Error('No cloud workspace is open.');
 
-    const snapshot = toSnapshot(collectLocal());
+    const local = await collectLocalLoaded();
+    const snapshot = toSnapshot(local);
     set({ status: 'saving' });
     try {
       const result = await saveSnapshot(activeId, snapshot, etag);
-      set({ etag: result.etag, lastSavedAt: Date.now(), conflict: null });
+      set({
+        etag: result.etag,
+        lastSavedAt: Date.now(),
+        conflict: null,
+        savedFingerprint: fingerprint(local),
+      });
       track('workspace.cloud_save');
     } catch (error) {
       if (error instanceof ApiError && error.isConflict) {
-        set({ conflict: { snapshot, workspaceId: activeId } });
+        set({ conflict: { snapshot, workspaceId: activeId, fingerprint: fingerprint(local) } });
       }
       throw error;
     } finally {
@@ -156,24 +204,47 @@ export const useCloudStore = create<CloudState>()((set, get) => ({
     try {
       const { snapshot, etag } = await getSnapshot(workspaceId);
       await applyLocal(fromSnapshot(snapshot));
-      set({ activeId: workspaceId, etag, conflict: null });
+      set({
+        activeId: workspaceId,
+        etag,
+        conflict: null,
+        savedFingerprint: fingerprint(await collectLocalLoaded()),
+      });
       track('workspace.cloud_open');
     } finally {
       set({ status: 'idle' });
     }
   },
 
+  hasUnsavedWork: async () => {
+    const local = await collectLocalLoaded();
+    const { activeId, savedFingerprint } = get();
+    if (activeId && savedFingerprint) return fingerprint(local) !== savedFingerprint;
+    return (
+      local.dashboards.length > 0 || local.queries.some((query) => query.sql.trim().length > 0)
+    );
+  },
+
   remove: async (workspaceId) => {
     await deleteWorkspace(workspaceId);
     set((state) => ({
       workspaces: state.workspaces.filter((workspace) => workspace.id !== workspaceId),
-      ...(state.activeId === workspaceId ? { activeId: null, etag: null } : {}),
+      ...(state.activeId === workspaceId
+        ? { activeId: null, etag: null, savedFingerprint: null }
+        : {}),
     }));
   },
 
   resolveConflict: async (choice) => {
     const conflict = get().conflict;
     if (!conflict) return;
+
+    if (choice === 'dismiss') {
+      // Nothing is written or thrown away. The ETag stays stale, so the next
+      // save conflicts again and brings the choice back.
+      set({ conflict: null });
+      return;
+    }
 
     if (choice === 'reload') {
       set({ conflict: null });
@@ -188,7 +259,12 @@ export const useCloudStore = create<CloudState>()((set, get) => ({
     try {
       const { etag } = await getSnapshot(conflict.workspaceId);
       const result = await saveSnapshot(conflict.workspaceId, conflict.snapshot, etag);
-      set({ etag: result.etag, lastSavedAt: Date.now(), conflict: null });
+      set({
+        etag: result.etag,
+        lastSavedAt: Date.now(),
+        conflict: null,
+        savedFingerprint: conflict.fingerprint ?? null,
+      });
     } finally {
       set({ status: 'idle' });
     }
@@ -202,5 +278,21 @@ export const useCloudStore = create<CloudState>()((set, get) => ({
       lastSavedAt: null,
       conflict: null,
       status: 'idle',
+      savedFingerprint: null,
     }),
-}));
+    }),
+    {
+      // Remember which workspace is open, and the version it was at, across
+      // reloads. Otherwise edits made after a reload couldn't be saved back:
+      // the only way to reselect the workspace was to open it, which replaced
+      // those edits.
+      name: 'workbench-cloud',
+      partialize: (state) => ({
+        activeId: state.activeId,
+        etag: state.etag,
+        lastSavedAt: state.lastSavedAt,
+        savedFingerprint: state.savedFingerprint,
+      }),
+    },
+  ),
+);

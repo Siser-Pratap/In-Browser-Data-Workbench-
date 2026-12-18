@@ -32,7 +32,6 @@ export function WorkbenchFileMenu() {
   const datasets = useDatasetStore((state) => state.datasets);
   const tabs = useTabsStore((state) => state.tabs);
   const snippets = useHistoryStore((state) => state.snippets);
-  const dashboards = useDashboardStore((state) => state.dashboards);
   const replaceDashboards = useDashboardStore((state) => state.replaceAll);
   const addSnippet = useHistoryStore((state) => state.addSnippet);
   const openTab = useTabsStore((state) => state.openTab);
@@ -40,7 +39,11 @@ export function WorkbenchFileMenu() {
   const picker = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<WorkbenchFile | null>(null);
 
-  function exportFile() {
+  async function exportFile() {
+    // Dashboards load lazily; without this an export made before opening the
+    // Dashboards view would contain none.
+    await useDashboardStore.getState().load();
+    const dashboards = useDashboardStore.getState().dashboards;
     const file = buildWorkbenchFile({
       datasets: datasets.map((dataset) => ({
         table: dataset.table,
@@ -95,7 +98,7 @@ export function WorkbenchFileMenu() {
           {
             label: 'Export workbench file…',
             detail: '.dwb.json',
-            onSelect: exportFile,
+            onSelect: () => void exportFile(),
           },
           {
             label: 'Import workbench file…',

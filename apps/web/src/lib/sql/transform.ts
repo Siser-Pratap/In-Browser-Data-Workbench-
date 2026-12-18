@@ -251,13 +251,23 @@ export interface JoinSpec {
   keys: { left: string; right: string }[];
 }
 
-export function compileJoin(spec: JoinSpec): string {
+/**
+ * Join two tables.
+ *
+ * When both tables' columns are known, a right-hand column whose name the left
+ * side already has is renamed (`id` becomes `id_users`), so every column in
+ * the result has its own name. Two columns with one name can't be told apart
+ * by anything downstream (export, charts, "save as table"), and DuckDB has no
+ * `* RENAME` here, so the right side is listed out.
+ */
+export function compileJoin(
+  spec: JoinSpec,
+  leftColumns: string[] = [],
+  rightColumns: string[] = [],
+): string {
   const left = quoteIdent(spec.left);
   const right = quoteIdent(spec.right);
-  // Alias the sides so identically-named columns in both tables are still
-  // addressable; `SELECT l.*, r.*` keeps the duplicates visible instead of
-  // letting one silently win.
-  const header = `SELECT l.*, r.*\nFROM ${left} AS l`;
+  const header = `SELECT l.*, ${rightSelect(spec.right, leftColumns, rightColumns)}\nFROM ${left} AS l`;
 
   if (spec.type === 'CROSS') return `${header}\nCROSS JOIN ${right} AS r`;
 
@@ -272,6 +282,24 @@ export function compileJoin(spec: JoinSpec): string {
     .map((key) => `l.${quoteIdent(key.left)} = r.${quoteIdent(key.right)}`)
     .join('\n  AND ');
   return `${header}\n${spec.type} JOIN ${right} AS r\n  ON ${conditions}`;
+}
+
+function rightSelect(rightTable: string, leftColumns: string[], rightColumns: string[]): string {
+  const taken = new Set(leftColumns);
+  if (rightColumns.length === 0 || !rightColumns.some((column) => taken.has(column))) {
+    return 'r.*';
+  }
+  for (const column of rightColumns) taken.add(column);
+  return rightColumns
+    .map((column) => {
+      const ref = `r.${quoteIdent(column)}`;
+      if (!leftColumns.includes(column)) return ref;
+      let alias = `${column}_${rightTable}`;
+      for (let n = 2; taken.has(alias); n++) alias = `${column}_${rightTable}_${n}`;
+      taken.add(alias);
+      return `${ref} AS ${quoteIdent(alias)}`;
+    })
+    .join(', ');
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +349,11 @@ export const CAST_TARGET_TYPES = [
 export type TransformSpec = FilterSpec | DeriveSpec | AggregateSpec | JoinSpec;
 
 /** Compile any transformation spec. Columns are only needed for typed literals. */
-export function compileTransform(spec: TransformSpec, columns: ColumnSchema[] = []): string {
+export function compileTransform(
+  spec: TransformSpec,
+  columns: ColumnSchema[] = [],
+  columnsOf: (table: string) => ColumnSchema[] = () => [],
+): string {
   switch (spec.kind) {
     case 'filter':
       return compileFilter(spec, columns);
@@ -330,7 +362,11 @@ export function compileTransform(spec: TransformSpec, columns: ColumnSchema[] = 
     case 'aggregate':
       return compileAggregate(spec);
     case 'join':
-      return compileJoin(spec);
+      return compileJoin(
+        spec,
+        columnsOf(spec.left).map((column) => column.name),
+        columnsOf(spec.right).map((column) => column.name),
+      );
     default: {
       const exhaustive: never = spec;
       throw new Error(`Unknown transformation: ${JSON.stringify(exhaustive)}`);

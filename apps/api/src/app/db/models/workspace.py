@@ -45,6 +45,12 @@ class Workspace(UUIDMixin, TimestampMixin, Base):
     # When true, a share link may also hand out download tokens for uploaded rows.
     share_includes_data: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     settings: Mapped[dict] = mapped_column(JsonCol, default=dict, nullable=False)
+    # Bumped by every change to the workspace's content, and only by those: the
+    # snapshot ETag is derived from it. Unlike `updated_at`, sharing doesn't
+    # move it, and saves compare-and-set it so concurrent writers can't both win.
+    content_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     # Soft delete with 30-day retention; the purge job lands in Phase 3.
     deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

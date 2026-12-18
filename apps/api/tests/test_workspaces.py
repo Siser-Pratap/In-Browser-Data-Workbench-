@@ -522,3 +522,86 @@ def test_upload_url_is_503_when_storage_is_not_configured(client):
     )
     assert resp.status_code == 503
     assert resp.json()["code"] == "storage_unavailable"
+
+
+def test_browser_can_read_the_snapshot_etag(client):
+    """CORS must expose `ETag`, or the app never sends `If-Match` (bug 5)."""
+    token = register(client)
+    workspace = create_workspace(client, token)
+    origin = "http://localhost:3000"
+    response = client.get(
+        f"/api/v1/workspaces/{workspace['id']}/snapshot",
+        headers={**auth(token), "Origin": origin},
+    )
+    exposed = response.headers.get("access-control-expose-headers", "")
+    assert "etag" in exposed.lower()
+
+
+@pytest.mark.parametrize("action", ["share", "unshare"])
+def test_sharing_does_not_make_the_next_save_conflict(client, action):
+    token = register(client)
+    workspace = create_workspace(client, token)
+    url = f"/api/v1/workspaces/{workspace['id']}/snapshot"
+    etag = client.get(url, headers=auth(token)).headers["etag"]
+
+    share_url = f"/api/v1/workspaces/{workspace['id']}/share"
+    client.post(share_url, json={"include_data": False}, headers=auth(token))
+    if action == "unshare":
+        client.delete(share_url, headers=auth(token))
+
+    saved = client.put(url, json=SNAPSHOT, headers={**auth(token), "If-Match": etag})
+    assert saved.status_code == 200
+
+
+def test_each_save_moves_the_etag(client):
+    token = register(client)
+    workspace = create_workspace(client, token)
+    url = f"/api/v1/workspaces/{workspace['id']}/snapshot"
+    etag = client.get(url, headers=auth(token)).headers["etag"]
+
+    first = client.put(url, json=SNAPSHOT, headers={**auth(token), "If-Match": etag})
+    assert first.status_code == 200
+    assert first.headers["etag"] != etag
+    second = client.put(
+        url, json=SNAPSHOT, headers={**auth(token), "If-Match": first.headers["etag"]}
+    )
+    assert second.status_code == 200
+
+
+async def test_save_rejects_a_version_moved_after_the_etag_check(client, sessionmaker):
+    """The version check and the write are one atomic step.
+
+    Simulates a second save committing between this save's ETag check and its
+    write: the stale save must fail rather than overwrite.
+    """
+    from sqlalchemy import update
+
+    from app.db.models import Workspace
+    from app.schemas.workspace import SnapshotIn
+    from app.services.workspace_service import (
+        VersionConflict,
+        WorkspaceService,
+        version_of,
+    )
+
+    token = register(client)
+    created = create_workspace(client, token)
+    service = WorkspaceService()
+
+    async with sessionmaker() as db:
+        workspace = await service.get(db, created["id"])
+        etag = version_of(workspace)
+
+        # Another session saves in the meantime.
+        async with sessionmaker() as other:
+            await other.execute(
+                update(Workspace)
+                .where(Workspace.id == workspace.id)
+                .values(content_version=Workspace.content_version + 1)
+            )
+            await other.commit()
+
+        with pytest.raises(VersionConflict):
+            await service.save_snapshot(
+                db, workspace, SnapshotIn.model_validate(SNAPSHOT), if_match=etag
+            )
