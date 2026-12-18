@@ -22,6 +22,7 @@ import type { Theme } from '@/stores/ui';
 import {
   alignToCategories,
   canUseLogScale,
+  otherFoldFor,
   shapeChart,
   SINGLE_SERIES,
   type ChartSeries,
@@ -41,11 +42,17 @@ export interface BuiltChart {
   option: EChartsOption;
   /** Set when series past the cap were folded, so the UI can say so. */
   folded: boolean;
+  /** Set when series past the cap were left out (they can't be folded). */
+  dropped: boolean;
 }
 
 export function buildOption(spec: ChartSpec, result: QueryResult, theme: Theme): BuiltChart {
   const chrome = chromeFor(theme);
-  const { categories, series, folded } = shapeChart(result, seriesCapFor(spec.type));
+  const { categories, series, folded, dropped } = shapeChart(
+    result,
+    seriesCapFor(spec.type),
+    otherFoldFor(spec.encoding.aggregate),
+  );
   const named = series.map((entry) => ({
     ...entry,
     name: entry.name === SINGLE_SERIES ? spec.encoding.y ?? 'value' : entry.name,
@@ -96,15 +103,16 @@ export function buildOption(spec: ChartSpec, result: QueryResult, theme: Theme):
 
   switch (spec.type) {
     case 'pie':
-      return { option: { ...base, ...pieOption(spec, named, chrome, theme) }, folded };
+      return { option: { ...base, ...pieOption(spec, named, chrome, theme) }, folded, dropped };
     case 'scatter':
-      return { option: { ...base, ...scatterOption(spec, named, colors, chrome) }, folded };
+      return { option: { ...base, ...scatterOption(spec, named, colors, chrome) }, folded, dropped };
     case 'histogram':
-      return { option: { ...base, ...histogramOption(spec, named, chrome) }, folded };
+      return { option: { ...base, ...histogramOption(spec, named, chrome) }, folded, dropped };
     default:
       return {
         option: { ...base, ...cartesianOption(spec, named, categories, colors, chrome) },
         folded,
+        dropped,
       };
   }
 }

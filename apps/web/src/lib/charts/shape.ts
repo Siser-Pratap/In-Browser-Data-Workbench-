@@ -28,12 +28,43 @@ export interface ShapedChart {
   series: ChartSeries[];
   /** True when series past the cap were folded into "Other". */
   folded: boolean;
+  /**
+   * True when series past the cap were left out instead: their values can't be
+   * combined into one honest number (an average of averages is not the
+   * average), so there is no "Other".
+   */
+  dropped: boolean;
+}
+
+/**
+ * How the measures of several series combine into one "Other" value, or null
+ * when they don't: counts and sums add, a minimum of minimums is the minimum,
+ * but averages, medians and distinct counts can't be rebuilt from parts.
+ */
+export type OtherFold = 'sum' | 'min' | 'max' | null;
+
+export function otherFoldFor(aggregate: string): OtherFold {
+  switch (aggregate) {
+    case 'count':
+    case 'sum':
+      return 'sum';
+    case 'min':
+      return 'min';
+    case 'max':
+      return 'max';
+    default:
+      return null;
+  }
 }
 
 /** The name a chart with no `series` encoding uses for its single series. */
 export const SINGLE_SERIES = '';
 
-export function shapeChart(result: QueryResult, seriesCap: number): ShapedChart {
+export function shapeChart(
+  result: QueryResult,
+  seriesCap: number,
+  fold: OtherFold = 'sum',
+): ShapedChart {
   const index = Object.fromEntries(result.columns.map((column, i) => [column.name, i]));
   const xIndex = index['x'];
   const yIndex = index['y'];
@@ -80,6 +111,7 @@ export function shapeChart(result: QueryResult, seriesCap: number): ShapedChart 
       categories,
       series: ranked.map((name) => ({ name, points: byName.get(name) ?? [] })),
       folded: false,
+      dropped: false,
     };
   }
 
@@ -88,25 +120,35 @@ export function shapeChart(result: QueryResult, seriesCap: number): ShapedChart 
   // under colour-vision deficiency.
   const kept = ranked.slice(0, seriesCap);
   const tail = ranked.slice(seriesCap);
-  const otherByX = new Map<string, ChartPoint>();
+  const keptSeries = kept.map((name) => ({ name, points: byName.get(name) ?? [] }));
+  if (fold === null) {
+    return { categories, series: keptSeries, folded: false, dropped: true };
+  }
 
+  const otherByX = new Map<string, ChartPoint>();
   for (const name of tail) {
     for (const point of byName.get(name) ?? []) {
       const key = String(point.x);
       const existing = otherByX.get(key);
-      if (existing) existing.y = (existing.y ?? 0) + (point.y ?? 0);
-      else otherByX.set(key, { x: point.x, y: point.y });
+      if (!existing) otherByX.set(key, { x: point.x, y: point.y });
+      else existing.y = combine(fold, existing.y, point.y);
     }
   }
 
   return {
     categories,
-    series: [
-      ...kept.map((name) => ({ name, points: byName.get(name) ?? [] })),
-      { name: 'Other', points: [...otherByX.values()] },
-    ],
+    series: [...keptSeries, { name: 'Other', points: [...otherByX.values()] }],
     folded: true,
+    dropped: false,
   };
+}
+
+function combine(fold: 'sum' | 'min' | 'max', a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  if (fold === 'min') return Math.min(a, b);
+  if (fold === 'max') return Math.max(a, b);
+  return a + b;
 }
 
 /**

@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 
 import { DataGrid } from '@/components/grid/DataGrid';
 import { HistoryPanel } from '@/components/history/HistoryPanel';
-import { DropZone } from '@/components/ingest/DropZone';
+import { ACCEPT, DropZone } from '@/components/ingest/DropZone';
 import { ImportDialog } from '@/components/ingest/ImportDialog';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { Sidebar } from '@/components/layout/Sidebar';
@@ -211,7 +211,7 @@ export default function WorkbenchPage() {
         type="file"
         multiple
         data-testid="file-picker"
-        accept=".csv,.tsv,.json,.parquet,.xlsx,.xls"
+        accept={ACCEPT}
         className="hidden"
         onChange={(event) => {
           const files = [...(event.target.files ?? [])];

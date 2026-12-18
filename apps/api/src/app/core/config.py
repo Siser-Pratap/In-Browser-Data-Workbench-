@@ -116,7 +116,6 @@ class Settings(BaseSettings):
     # -- Platform ------------------------------------------------------------
     cors_origins: str = "http://localhost:3000"
     frontend_base_url: str = "http://localhost:3000"
-    cors_origins: str = "http://localhost:3000"
 
     @property
     def cors_origin_list(self) -> list[str]:

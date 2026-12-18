@@ -67,9 +67,15 @@ export function SchemaExplorer() {
   async function dropTable(table: string) {
     if (!window.confirm(`Drop the table “${table}”? This cannot be undone.`)) return;
     const dataset = datasets.find((item) => item.table === table);
-    if (dataset) await removeDataset(table);
-    else await getEngine().dropTable(table);
-    await refreshCatalog();
+    try {
+      if (dataset) await removeDataset(table);
+      else await getEngine().dropTable(table);
+    } catch (error) {
+      toast.error(`Could not drop ${table}: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    } finally {
+      await refreshCatalog();
+    }
     toast.success(`Dropped ${table}`);
   }
 

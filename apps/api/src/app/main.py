@@ -1,5 +1,10 @@
+import logging
+import os
 import secrets
+import tempfile
+import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,10 +42,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging()
 
-    # Never run on a hardcoded signing key; generate one if unset (tokens then
-    # don't survive a restart, which is fine for dev/test).
+    # Never run on a hardcoded signing key. If none is set, every worker
+    # process on this machine shares one generated key: a key per process
+    # meant a token signed by one worker was rejected by the next.
     if not settings.jwt_secret:
-        settings.jwt_secret = secrets.token_urlsafe(48)
+        settings.jwt_secret = _shared_fallback_secret()
+        if not settings.is_development:
+            logging.getLogger("app").warning(
+                "JWT_SECRET is not set: using a generated key shared only by this "
+                "machine's workers. Set JWT_SECRET when running more than one machine."
+            )
 
     database = create_database(settings.database_url, echo=settings.db_echo)
     providers = configured_providers(settings)
@@ -149,13 +160,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(SessionMiddleware, secret_key=settings.jwt_secret)
         app.state.oauth = build_oauth(settings)
         app.include_router(oauth_router, prefix="/api/v1")
-    app.include_router(ai_router, prefix="/api/v1")
-
-    @app.get("/healthz", tags=["health"])
-    def healthz() -> dict:
-        return {"status": "ok"}
 
     return app
+
+
+def _shared_fallback_secret() -> str:
+    """A generated signing key, the same for every process on this machine.
+
+    The first process to start creates the file (atomically, readable by its
+    user only); the rest read it.
+    """
+    path = Path(tempfile.gettempdir()) / f"workbench-jwt-secret-{os.getuid()}"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        for _ in range(50):
+            existing = path.read_text().strip()
+            if existing:
+                return existing
+            # Another worker created it a moment ago and is still writing.
+            time.sleep(0.02)
+        raise RuntimeError(f"{path} is empty; delete it or set JWT_SECRET") from None
+    secret = secrets.token_urlsafe(48)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(secret)
+    return secret
 
 
 app = create_app()

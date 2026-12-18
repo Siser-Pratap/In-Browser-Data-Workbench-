@@ -111,7 +111,7 @@ function EChart({ spec, result }: { spec: ChartSpec; result: QueryResult }) {
     return () => observer.disconnect();
   }, [ready]);
 
-  const { option, folded } = useMemo(
+  const { option, folded, dropped } = useMemo(
     () => buildOption(spec, result, theme),
     [spec, result, theme],
   );
@@ -128,6 +128,11 @@ function EChart({ spec, result }: { spec: ChartSpec; result: QueryResult }) {
       {folded && (
         <p className="absolute right-2 bottom-1 text-[10px] text-[var(--color-ink-muted)]">
           smaller series grouped as “Other”
+        </p>
+      )}
+      {dropped && (
+        <p className="absolute right-2 bottom-1 text-[10px] text-[var(--color-ink-muted)]">
+          only the largest series shown
         </p>
       )}
     </div>

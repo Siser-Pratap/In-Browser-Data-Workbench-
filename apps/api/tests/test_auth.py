@@ -367,3 +367,44 @@ def test_the_undelivered_outbox_is_bounded():
     for i in range(100):
         service.send_verification(f"u{i}@example.com", "t")
     assert len(service.sent) == 20
+
+
+async def test_a_signup_race_on_one_email_is_a_409_not_a_500(app_settings):
+    """The existence check and the insert aren't atomic; the unique index is."""
+    from app.services.errors import EmailAlreadyRegistered
+
+    app = create_app(app_settings)
+    with TestClient(app):
+        auth = app.state.auth_service
+        async with app.state.db.sessionmaker() as db:
+            await auth.signup(db, "race@example.com", "hunter2pass")
+        # The second request passed its existence check before the first one
+        # committed: simulate that by skipping the check.
+        auth._get_by_email = lambda db, email: _none()
+        async with app.state.db.sessionmaker() as db:
+            with pytest.raises(EmailAlreadyRegistered):
+                await auth.signup(db, "race@example.com", "hunter2pass")
+
+
+async def _none():
+    return None
+
+
+def test_logout_clears_the_cookie_with_its_domain(app_settings):
+    app_settings.cookie_domain = "app.test"
+    with TestClient(create_app(app_settings)) as c:
+        resp = c.post("/api/v1/auth/logout")
+    cleared = resp.headers["set-cookie"]
+    assert "workbench_refresh=" in cleared
+    assert "Domain=app.test" in cleared
+    assert "Max-Age=0" in cleared
+
+
+def test_workers_without_a_jwt_secret_share_one_key(monkeypatch, tmp_path):
+    from app import main
+
+    monkeypatch.setattr(main.tempfile, "gettempdir", lambda: str(tmp_path))
+    first = main._shared_fallback_secret()
+    second = main._shared_fallback_secret()
+    assert first == second
+    assert len(first) > 40

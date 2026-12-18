@@ -6,9 +6,11 @@
  * privacy-first tool is the whole point.
  */
 
+import type { jsPDF } from 'jspdf';
+
 import { toCsv } from '@/lib/export/serialize';
 import { chartToSvg } from '@/lib/export/chart';
-import { chromeFor } from '@/lib/charts/theme';
+import { chromeFor, formatNumber } from '@/lib/charts/theme';
 import type { ChartSpec } from '@/lib/charts/spec';
 import type { QueryResult } from '@/lib/engine/types';
 import type { Dashboard } from '@/stores/dashboards';
@@ -64,7 +66,10 @@ export async function dashboardToPdf(
   let y = MARGIN + 36;
 
   for (const snapshot of snapshots) {
-    if (!snapshot.png) continue;
+    // "Big number" and table tiles aren't drawn by ECharts, so they have no
+    // image; they are written out as text instead of being left out.
+    const textual = !snapshot.png && snapshot.result && isTextTile(snapshot.spec);
+    if (!snapshot.png && !textual) continue;
 
     if (y + rowHeight > PAGE.height - MARGIN) {
       pdf.addPage();
@@ -78,7 +83,17 @@ export async function dashboardToPdf(
     pdf.setFontSize(10);
     pdf.setTextColor(chrome.ink);
     pdf.text(title, x, y - 4);
-    pdf.addImage(snapshot.png, 'PNG', x, y, columnWidth, rowHeight, undefined, 'FAST');
+    if (snapshot.png) {
+      pdf.addImage(snapshot.png, 'PNG', x, y, columnWidth, rowHeight, undefined, 'FAST');
+    } else if (snapshot.spec.type === 'kpi') {
+      pdf.setFontSize(32);
+      pdf.text(kpiText(snapshot.spec, snapshot.result!), x + columnWidth / 2, y + rowHeight / 2, {
+        align: 'center',
+        baseline: 'middle',
+      });
+    } else {
+      drawTable(pdf, snapshot.result!, { x, y, width: columnWidth, height: rowHeight }, chrome);
+    }
 
     if (x === MARGIN) {
       x = MARGIN + columnWidth + 16;
@@ -89,6 +104,52 @@ export async function dashboardToPdf(
   }
 
   return pdf.output('blob');
+}
+
+function isTextTile(spec: ChartSpec): boolean {
+  return spec.type === 'kpi' || spec.type === 'table';
+}
+
+/** The figure a "Big number" tile shows. */
+export function kpiText(spec: ChartSpec, result: QueryResult): string {
+  return formatNumber(result.rows[0]?.[0] ?? null, spec.options.numberFormat);
+}
+
+
+/** As many leading rows and columns as fit the tile, each cell clipped. */
+function drawTable(
+  pdf: jsPDF,
+  result: QueryResult,
+  box: { x: number; y: number; width: number; height: number },
+  chrome: ReturnType<typeof chromeFor>,
+): void {
+  const lineHeight = 11;
+  const columns = result.columns.slice(0, 6);
+  const cellWidth = box.width / Math.max(1, columns.length);
+  const rows = result.rows.slice(0, Math.floor(box.height / lineHeight) - 1);
+  const clip = (value: unknown) => {
+    const text = value === null || value === undefined ? '' : String(value);
+    const fits = Math.max(1, Math.floor(cellWidth / 4.4));
+    return text.length > fits ? `${text.slice(0, fits - 1)}…` : text;
+  };
+
+  pdf.setFontSize(7.5);
+  pdf.setTextColor(chrome.inkMuted);
+  columns.forEach((column, i) => pdf.text(clip(column.name), box.x + i * cellWidth, box.y + 8));
+  pdf.setTextColor(chrome.ink);
+  rows.forEach((row, r) => {
+    columns.forEach((_, i) =>
+      pdf.text(clip(row[i]), box.x + i * cellWidth, box.y + 8 + (r + 1) * lineHeight),
+    );
+  });
+  if (result.rows.length > rows.length || result.columns.length > columns.length) {
+    pdf.setTextColor(chrome.inkMuted);
+    pdf.text(
+      `${result.rows.length} rows × ${result.columns.length} columns; first ${rows.length} × ${columns.length} shown`,
+      box.x,
+      box.y + box.height + 8,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

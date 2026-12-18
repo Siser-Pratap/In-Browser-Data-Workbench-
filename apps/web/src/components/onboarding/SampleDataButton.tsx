@@ -28,6 +28,22 @@ export function SampleDataButton({ compact = false }: { compact?: boolean }) {
   const [busy, setBusy] = useState(false);
 
   async function load() {
+    // The samples import under fixed names; don't replace the user's own
+    // tables of the same name without asking.
+    const existing = new Set(useCatalogStore.getState().tables.map((table) => table.name));
+    const clashes = SAMPLE_DATASETS.map((sample) => sample.options.table).filter((name) =>
+      existing.has(name),
+    );
+    if (
+      clashes.length > 0 &&
+      !window.confirm(
+        `Loading the sample data replaces your ${clashes.length === 1 ? 'table' : 'tables'} ${clashes
+          .map((name) => `“${name}”`)
+          .join(' and ')}. Continue?`,
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     try {
       for (const sample of SAMPLE_DATASETS) {

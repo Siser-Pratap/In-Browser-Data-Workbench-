@@ -44,6 +44,7 @@ export function AnalystPanel({ onClose }: { onClose: () => void }) {
   const ask = useAnalystStore((state) => state.ask);
   const stop = useAnalystStore((state) => state.stop);
   const reset = useAnalystStore((state) => state.reset);
+  const prepare = useAnalystStore((state) => state.prepare);
   const tables = useCatalogStore((state) => state.tables);
 
   const consented = useSyncExternalStore(
@@ -55,6 +56,13 @@ export function AnalystPanel({ onClose }: { onClose: () => void }) {
   const [question, setQuestion] = useState('');
   const [askingConsent, setAskingConsent] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+
+  // Starter questions come with the session, so open it as soon as the user
+  // has agreed to share table schemas, rather than at the first question
+  // (when the starters could no longer be shown).
+  useEffect(() => {
+    if (consented && transcript.length === 0) void prepare();
+  }, [consented, transcript.length, tables, prepare]);
 
   // Follow the conversation as it grows, the way a chat should.
   useEffect(() => {

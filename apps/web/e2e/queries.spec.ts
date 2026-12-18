@@ -66,3 +66,37 @@ test.describe('query results and control', () => {
     await expect(page.getByRole('gridcell', { name: '1500' })).toBeVisible();
   });
 });
+
+test.describe('scripts and the table list', () => {
+  test('runs a script, shows its last result, and lists the table it made', async ({ page }) => {
+    await openWorkbench(page);
+    await importFile(page, SAMPLES.orders, 'orders');
+    await page.getByRole('button', { name: 'SQL' }).click();
+    await runSql(
+      page,
+      "CREATE TABLE big_orders AS SELECT * FROM orders WHERE quantity > 1;\nSELECT 'done' AS status; -- trailing note",
+    );
+
+    await expect(page.getByRole('gridcell', { name: 'done' })).toBeVisible();
+    // The sidebar picks up the new table without a reload.
+    await expect(page.getByText('big_orders', { exact: true }).first()).toBeVisible();
+  });
+
+  test('the Run button runs only the selected text', async ({ page }) => {
+    await openWorkbench(page);
+    await importFile(page, SAMPLES.orders, 'orders');
+    await page.getByRole('button', { name: 'SQL' }).click();
+    const editor = page.getByTestId('sql-editor');
+    await expect(editor.locator('.monaco-editor')).toBeVisible();
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText("SELECT 'first' AS pick\nSELECT 'second' AS pick");
+    // Select the second line only.
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.press('Shift+Home');
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+
+    await expect(page.getByRole('gridcell', { name: 'second' })).toBeVisible();
+    await expect(page.getByRole('gridcell', { name: 'first' })).toHaveCount(0);
+  });
+});

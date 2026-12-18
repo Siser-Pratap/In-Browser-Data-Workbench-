@@ -11,9 +11,16 @@ import type { ColumnSchema, QueryResult } from './types';
 import { kindForDuckDbType } from './types';
 
 /** A thing you can read columns out of positionally — an Arrow Table or batch. */
+interface ColumnSource {
+  get(row: number): unknown;
+  /** The column's chunks; read directly for types Arrow JS can't decode. */
+  data?: readonly { length: number; offset: number; values: ArrayLike<number> }[];
+  isValid?(row: number): boolean;
+}
+
 interface RowSource {
   numRows: number;
-  getChildAt(index: number): { get(row: number): unknown } | null;
+  getChildAt(index: number): ColumnSource | null;
 }
 
 /**
@@ -47,16 +54,21 @@ export function batchesToResult(
 ): QueryResult {
   const plan = planFor(schema.fields);
   const rows: unknown[][] = [];
+  // One row past the cap is read, only to learn whether there was more: a
+  // result of exactly `maxRows` rows is complete, not cut off.
+  const limit = maxRows + 1;
   for (const batch of batches) {
-    if (rows.length >= maxRows) break;
-    appendRows(rows, batch as unknown as RowSource, plan, maxRows);
+    if (rows.length >= limit) break;
+    appendRows(rows, batch as unknown as RowSource, plan, limit);
   }
+  const truncated = rows.length > maxRows;
+  if (truncated) rows.length = maxRows;
   return {
     columns: plan.columns,
     rows,
     rowCount: rows.length,
     elapsedMs,
-    truncated: rows.length >= maxRows,
+    truncated,
   };
 }
 
@@ -92,13 +104,13 @@ function appendRows(
     into.push(
       vectors.map((vector, index) => {
         const convert = converters[index] ?? normalizeValue;
-        return convert(vector ? vector.get(i) : null);
+        return vector ? convert(vector.get(i), vector, i) : null;
       }),
     );
   }
 }
 
-type Converter = (value: unknown) => unknown;
+type Converter = (value: unknown, column?: ColumnSource, row?: number) => unknown;
 
 /**
  * How to render one Arrow temporal type.
@@ -137,9 +149,76 @@ function converterFor(type: DataType): Converter {
           : normalizeValue(value);
     }
 
+    case Type.Time: {
+      // A time of day, as a count of the type's unit since midnight.
+      const unit = (type as unknown as { unit?: number }).unit ?? 2;
+      const perSecond = [1, 1e3, 1e6, 1e9][unit] ?? 1e6;
+      return (value) =>
+        typeof value === 'bigint' || typeof value === 'number'
+          ? timeOfDay(Number(value) / perSecond)
+          : normalizeValue(value);
+    }
+
+    case Type.Interval:
+      // Arrow JS 17 can't decode DuckDB's month/day/nanosecond intervals (it
+      // hands back 2 of the 4 words), so read the raw words instead.
+      return (value, column, row) => {
+        if (!column || row === undefined) return normalizeValue(value);
+        if (column.isValid && !column.isValid(row)) return null;
+        const words = intervalWords(column, row);
+        return words ? formatInterval(...words) : normalizeValue(value);
+      };
+
     default:
       return normalizeValue;
   }
+}
+
+/** `13:45:30.5` from seconds since midnight. */
+export function timeOfDay(totalSeconds: number): string {
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const whole = Math.floor(seconds);
+  const fraction = (seconds - whole).toFixed(6).slice(1).replace(/\.?0+$/, '');
+  return `${pad(hours)}:${pad(minutes)}:${pad(whole)}${fraction}`;
+}
+
+function pad(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** [months, days, nanoseconds] of one month/day/nano interval value. */
+function intervalWords(column: ColumnSource, row: number): [number, number, bigint] | null {
+  let index = row;
+  for (const chunk of column.data ?? []) {
+    if (index < chunk.length) {
+      const base = (chunk.offset + index) * 4;
+      const words = chunk.values;
+      if (words.length < base + 4) return null;
+      const nanos =
+        (BigInt(words[base + 3]!) << 32n) | BigInt((words[base + 2]! >>> 0) as number);
+      return [words[base]!, words[base + 1]!, nanos];
+    }
+    index -= chunk.length;
+  }
+  return null;
+}
+
+/** DuckDB's own wording: `1 year 2 months 3 days 04:05:06.5`. */
+export function formatInterval(months: number, days: number, nanos: bigint): string {
+  const parts: string[] = [];
+  const years = Math.trunc(months / 12);
+  const restMonths = months % 12;
+  if (years) parts.push(`${years} year${Math.abs(years) === 1 ? '' : 's'}`);
+  if (restMonths) parts.push(`${restMonths} month${Math.abs(restMonths) === 1 ? '' : 's'}`);
+  if (days) parts.push(`${days} day${Math.abs(days) === 1 ? '' : 's'}`);
+  if (nanos !== 0n || parts.length === 0) {
+    const negative = nanos < 0n;
+    const seconds = Number(negative ? -nanos : nanos) / 1e9;
+    parts.push(`${negative ? '-' : ''}${timeOfDay(seconds)}`);
+  }
+  return parts.join(' ');
 }
 
 /**

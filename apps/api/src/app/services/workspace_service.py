@@ -93,6 +93,9 @@ def _uuid_or_none(value: str | None) -> uuid.UUID | None:
         return None
 
 
+COPY_SUFFIX = " (copy)"
+
+
 class WorkspaceService:
     def __init__(self, share_base_url: str = "", storage_quota_bytes: int = 1024**3) -> None:
         self.share_base_url = share_base_url.rstrip("/")
@@ -398,7 +401,8 @@ class WorkspaceService:
         snapshot = await self.load_snapshot(db, source)
         copy = Workspace(
             owner_id=user.id,
-            name=f"{source.name} (copy)",
+            # The column holds 200 characters; trim the original, not the suffix.
+            name=f"{source.name[:200 - len(COPY_SUFFIX)]}{COPY_SUFFIX}",
             description=source.description,
             settings=dict(source.settings or {}),
         )

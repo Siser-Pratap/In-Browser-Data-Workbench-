@@ -359,25 +359,25 @@ A rejected sign-up returns the submitted password in the response body, where lo
 
 | # | Problem | Where | Confirmed |
 |---|---|---|---|
-| 39 | `DROP TABLE` fails with no message when the item is a view | [SchemaExplorer.tsx:67](apps/web/src/components/schema/SchemaExplorer.tsx#L67) | Run (engine call) |
-| 40 | A result of exactly 50,000 rows is labelled as cut off | [arrow.ts:59](apps/web/src/lib/engine/arrow.ts#L59) | Run |
-| 41 | Times show as raw microseconds; intervals show `[2 bytes]` | [arrow.ts:126](apps/web/src/lib/engine/arrow.ts#L126) | Run |
-| 42 | Line charts over the limit keep the earliest points, hiding recent data | [compile.ts:89](apps/web/src/lib/charts/compile.ts#L89) | Run |
-| 43 | The "Other" group adds up averages, which gives a wrong number | [shape.ts](apps/web/src/lib/charts/shape.ts) | Read |
-| 44 | Closing a dialog opened by keyboard loses the focus position when the dialog auto-focuses a field | [Dialog.tsx](apps/web/src/components/ui/Dialog.tsx) | Browser |
-| 45 | Analyst starter questions never appear: they load only after the first question and show only before it | [AnalystPanel.tsx:113](apps/web/src/components/ai/AnalystPanel.tsx#L113) | Read |
-| 46 | "Try sample data" replaces existing tables called `orders` or `customers` without asking | [SampleDataButton.tsx:33](apps/web/src/components/onboarding/SampleDataButton.tsx#L33) | Read |
-| 47 | PDF export leaves out "Big number" and table tiles | [dashboard.ts](apps/web/src/lib/export/dashboard.ts) | Read |
-| 48 | The file picker accepts fewer types than the drop area (`.txt`, `.ndjson`, `.pq`) | [page.tsx:199](apps/web/src/app/page.tsx#L199) | Read |
-| 49 | The preview keeps spinning after an error | [DataGrid.tsx:70](apps/web/src/components/grid/DataGrid.tsx#L70) | Browser |
-| 50 | Only the first 50 cloud workspaces are listed | [workspaces.ts:22](apps/web/src/lib/api/workspaces.ts#L22) | Read |
-| 51 | The API's `share_url` uses `/shared/…`, but the page is `/w/…`; the app works around it. **Fixed** | [workspace_service.py](apps/api/src/app/services/workspace_service.py) | Run |
-| 52 | Copying a workspace with a very long name exceeds the 200-character column and should fail on PostgreSQL | [workspace_service.py](apps/api/src/app/services/workspace_service.py) | Read |
-| 53 | Sign-out doesn't clear the cookie when a cookie domain is set | [auth.py:91](apps/api/src/app/routers/auth.py#L91) | Read |
-| 54 | Two simultaneous sign-ups with one email return a 500 | [auth_service.py:61](apps/api/src/app/services/auth_service.py#L61) | Read |
-| 55 | With `JWT_SECRET` unset, each worker process signs tokens with a different key | [main.py:43](apps/api/src/app/main.py#L43) | Read |
-| 56 | The statement splitter treats `\` as an escape, so `'C:\'; …` splits wrongly. Nothing uses it yet. **Fixed** | [statements.ts](apps/web/src/lib/sql/statements.ts) | Run |
-| 57 | The AI router is included twice, and `/healthz` and `cors_origins` are defined twice | [main.py:139](apps/api/src/app/main.py#L139) | Read |
+| 39 | `DROP TABLE` fails with no message when the item is a view | [SchemaExplorer.tsx:67](apps/web/src/components/schema/SchemaExplorer.tsx#L67) | Run (engine call). **Fixed** |
+| 40 | A result of exactly 50,000 rows is labelled as cut off | [arrow.ts:59](apps/web/src/lib/engine/arrow.ts#L59) | Run. **Fixed** |
+| 41 | Times show as raw microseconds; intervals show `[2 bytes]` | [arrow.ts:126](apps/web/src/lib/engine/arrow.ts#L126) | Run. **Fixed** |
+| 42 | Line charts over the limit keep the earliest points, hiding recent data | [compile.ts:89](apps/web/src/lib/charts/compile.ts#L89) | Run. **Fixed** |
+| 43 | The "Other" group adds up averages, which gives a wrong number | [shape.ts](apps/web/src/lib/charts/shape.ts) | Read. **Fixed** |
+| 44 | Closing a dialog opened by keyboard loses the focus position when the dialog auto-focuses a field | [Dialog.tsx](apps/web/src/components/ui/Dialog.tsx) | Browser. **Fixed** |
+| 45 | Analyst starter questions never appear: they load only after the first question and show only before it | [AnalystPanel.tsx:113](apps/web/src/components/ai/AnalystPanel.tsx#L113) | Read. **Fixed** |
+| 46 | "Try sample data" replaces existing tables called `orders` or `customers` without asking | [SampleDataButton.tsx:33](apps/web/src/components/onboarding/SampleDataButton.tsx#L33) | Read. **Fixed** |
+| 47 | PDF export leaves out "Big number" and table tiles | [dashboard.ts](apps/web/src/lib/export/dashboard.ts) | Read. **Fixed** |
+| 48 | The file picker accepts fewer types than the drop area (`.txt`, `.ndjson`, `.pq`) | [page.tsx:199](apps/web/src/app/page.tsx#L199) | Read. **Fixed** |
+| 49 | The preview keeps spinning after an error | [DataGrid.tsx:70](apps/web/src/components/grid/DataGrid.tsx#L70) | Browser. **Fixed** |
+| 50 | Only the first 50 cloud workspaces are listed | [workspaces.ts:22](apps/web/src/lib/api/workspaces.ts#L22) | Read. **Fixed** |
+| 51 | The API's `share_url` uses `/shared/…`, but the page is `/w/…`; the app works around it | [workspace_service.py](apps/api/src/app/services/workspace_service.py) | Run. **Fixed** |
+| 52 | Copying a workspace with a very long name exceeds the 200-character column and should fail on PostgreSQL | [workspace_service.py](apps/api/src/app/services/workspace_service.py) | Read. **Fixed** |
+| 53 | Sign-out doesn't clear the cookie when a cookie domain is set | [auth.py:91](apps/api/src/app/routers/auth.py#L91) | Read. **Fixed** |
+| 54 | Two simultaneous sign-ups with one email return a 500 | [auth_service.py:61](apps/api/src/app/services/auth_service.py#L61) | Read. **Fixed** |
+| 55 | With `JWT_SECRET` unset, each worker process signs tokens with a different key (now one generated key per machine; still set `JWT_SECRET` for more than one machine) | [main.py:43](apps/api/src/app/main.py#L43) | Read. **Fixed** |
+| 56 | The statement splitter treats `\` as an escape, so `'C:\'; …` splits wrongly. Nothing uses it yet | [statements.ts](apps/web/src/lib/sql/statements.ts) | Run. **Fixed** |
+| 57 | The AI router is included twice, and `/healthz` and `cors_origins` are defined twice | [main.py:139](apps/api/src/app/main.py#L139) | Read. **Fixed** |
 
 ## New since the audit
 

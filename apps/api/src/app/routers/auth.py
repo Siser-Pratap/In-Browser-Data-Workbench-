@@ -97,7 +97,16 @@ async def logout(
     request: Request, response: Response, db: DbSession, auth: Auth, settings: SettingsDep
 ) -> MessageResponse:
     await auth.logout(db, request.cookies.get(settings.refresh_cookie_name))
-    response.delete_cookie(settings.refresh_cookie_name, path="/api/v1/auth")
+    # A cookie is only removed by one with the same domain and path, so this
+    # mirrors `_set_refresh_cookie`.
+    response.delete_cookie(
+        settings.refresh_cookie_name,
+        path="/api/v1/auth",
+        domain=settings.cookie_domain,
+        secure=settings.cookie_secure,
+        httponly=True,
+        samesite=settings.cookie_samesite,
+    )
     return MessageResponse(message="Logged out.")
 
 

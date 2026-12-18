@@ -20,8 +20,17 @@ import type {
   WorkspaceUpdate,
 } from './types';
 
+/** Every workspace the user can open: the API serves at most 100 a page. */
 export async function listWorkspaces(): Promise<WorkspaceList> {
-  return request<WorkspaceList>('/workspaces');
+  const limit = 100;
+  const items: Workspace[] = [];
+  for (let offset = 0; ; offset += limit) {
+    const page = await request<WorkspaceList>(`/workspaces?limit=${limit}&offset=${offset}`);
+    items.push(...page.items);
+    if (page.items.length < limit || items.length >= page.total) {
+      return { ...page, items, limit: items.length, offset: 0 };
+    }
+  }
 }
 
 export async function createWorkspace(name: string, description?: string): Promise<Workspace> {

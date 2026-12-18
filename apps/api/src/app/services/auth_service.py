@@ -8,6 +8,7 @@ import datetime as dt
 import uuid
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import Settings
@@ -63,7 +64,13 @@ class AuthService:
             raise EmailAlreadyRegistered()
         user = User(email=email, password_hash=hash_password(password))
         db.add(user)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            # Another sign-up with this email committed between the check above
+            # and this insert; the unique index is the real arbiter.
+            await db.rollback()
+            raise EmailAlreadyRegistered() from None
         await db.refresh(user)
         self.email.send_verification(user.email, self._verification_token(user))
         return user

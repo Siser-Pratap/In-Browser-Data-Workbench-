@@ -218,7 +218,8 @@ export class DataEngine {
         for await (const batch of reader) {
           batches.push(batch);
           rows += batch.numRows;
-          if (rows >= maxRows) {
+          // One row past the cap tells a full result from a cut-off one.
+          if (rows > maxRows) {
             // Stop pulling, and tell DuckDB to stop producing — otherwise the
             // rest of the scan runs to completion for results nobody will read.
             await connection.cancelSent().catch(() => undefined);
@@ -398,8 +399,13 @@ export class DataEngine {
     return names;
   }
 
+  /** Drop a table, or a view: `DROP TABLE` refuses a view by name. */
   async dropTable(table: string): Promise<void> {
-    await this.exec(`DROP TABLE IF EXISTS ${quoteIdent(table)}`);
+    const views = await this.query(
+      `SELECT 1 FROM duckdb_views() WHERE NOT internal AND view_name = ${quoteLiteral(table)}`,
+    );
+    const kind = views.rowCount > 0 ? 'VIEW' : 'TABLE';
+    await this.exec(`DROP ${kind} IF EXISTS ${quoteIdent(table)}`);
   }
 
   /**

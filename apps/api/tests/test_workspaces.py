@@ -467,6 +467,18 @@ def test_fork_creates_an_owned_copy(client):
     ).json()["name"] == "Sales analysis"
 
 
+def test_forking_a_workspace_with_a_maximum_length_name_fits_the_column(client):
+    owner = register(client, "owner@example.com")
+    workspace = create_workspace(client, owner, name="x" * 200)
+    share_token = client.post(
+        f"/api/v1/workspaces/{workspace['id']}/share", json={}, headers=auth(owner)
+    ).json()["share_token"]
+    forked = client.post(f"/api/v1/shared/{share_token}/fork", headers=auth(owner))
+    assert forked.status_code == 201, forked.text
+    assert len(forked.json()["name"]) == 200
+    assert forked.json()["name"].endswith(" (copy)")
+
+
 def test_anonymous_visitor_cannot_fork(client):
     token = register(client)
     workspace = create_workspace(client, token)
