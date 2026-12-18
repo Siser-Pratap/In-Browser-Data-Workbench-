@@ -369,21 +369,19 @@ def test_the_undelivered_outbox_is_bounded():
     assert len(service.sent) == 20
 
 
-async def test_a_signup_race_on_one_email_is_a_409_not_a_500(app_settings):
+async def test_a_signup_race_on_one_email_is_a_409_not_a_500(client, sessionmaker):
     """The existence check and the insert aren't atomic; the unique index is."""
     from app.services.errors import EmailAlreadyRegistered
 
-    app = create_app(app_settings)
-    with TestClient(app):
-        auth = app.state.auth_service
-        async with app.state.db.sessionmaker() as db:
+    auth = client.app.state.auth_service
+    async with sessionmaker() as db:
+        await auth.signup(db, "race@example.com", "hunter2pass")
+    # The second request passed its existence check before the first one
+    # committed: simulate that by skipping the check.
+    auth._get_by_email = lambda db, email: _none()
+    async with sessionmaker() as db:
+        with pytest.raises(EmailAlreadyRegistered):
             await auth.signup(db, "race@example.com", "hunter2pass")
-        # The second request passed its existence check before the first one
-        # committed: simulate that by skipping the check.
-        auth._get_by_email = lambda db, email: _none()
-        async with app.state.db.sessionmaker() as db:
-            with pytest.raises(EmailAlreadyRegistered):
-                await auth.signup(db, "race@example.com", "hunter2pass")
 
 
 async def _none():
