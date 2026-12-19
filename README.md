@@ -127,6 +127,11 @@ defense in depth.
 
 ## 4. Tech stack and wiring
 
+For a short version with diagrams, see the
+[system design doc](https://claude.ai/artifact/BeDRQUoBUX2vNR2hGpX5ap): an
+architecture diagram, the user flow, and the stack with one line on why each
+piece is used.
+
 ### Stack
 
 | Layer | Technology |
