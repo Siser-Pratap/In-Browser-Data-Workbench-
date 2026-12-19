@@ -53,8 +53,8 @@ The backend is deliberately a *second* thing. Everything above works with the
 API switched off entirely. What the API adds is the stuff that genuinely needs a
 server: accounts, workspaces that follow you between machines, share links, an
 opt-in raw-file store, a server-side compute fallback for files bigger than
-browser memory, and the AI endpoints (which live server-side so the Gemini
-key never reaches the browser).
+browser memory, and a self-hosted model the AI features fall back to when the
+browser can't run one. No third-party AI service is called.
 
 **Current state:** frontend and backend are wired together — sign-in, cloud
 workspaces, share links and the AI features all work. See
@@ -143,7 +143,7 @@ piece is used.
 | Backend | FastAPI, Python 3.12, SQLAlchemy 2 + Alembic, Pydantic v2 |
 | Data | PostgreSQL 16, Redis 7, S3-compatible object storage (MinIO in dev) |
 | Jobs | ARQ worker on Redis, SSE progress streams |
-| AI | Google Gemini via the backend, streamed over SSE |
+| AI | Open-weights models only: Qwen2.5-Coder in the browser (WebLLM + WebGPU), Ollama on the server as fallback |
 | Infra | Docker Compose, uv (Python), pnpm (Node), GitHub Actions |
 
 ### How the pieces talk
@@ -153,12 +153,13 @@ flowchart LR
     subgraph Browser
         UI[Next.js UI] --> DW[DuckDB-WASM<br/>Web Worker]
         UI --> LS[(OPFS + IndexedDB)]
+        UI --> WL[WebLLM model<br/>Web Worker, WebGPU]
     end
     UI -->|"REST + SSE (typed client)"| API
     API[FastAPI :8000] --> PG[(PostgreSQL<br/>accounts, workspaces)]
     API --> RD[(Redis)]
     API --> S3[(MinIO / S3<br/>opt-in raw files)]
-    API --> LLM[Gemini API]
+    API --> LLM[Ollama<br/>self-hosted model]
     RD --> WK[ARQ worker<br/>compute, exports, cleanup]
     WK --> PG
     WK --> S3
@@ -166,9 +167,12 @@ flowchart LR
 
 Wiring notes worth knowing:
 
-- **The AI layer is a router inside the FastAPI app**, not a separate service
-  (`apps/api/src/app/ai/`). That's deliberate: the Gemini key stays
-  server-side. Starting the API *is* starting AI development.
+- **No outside AI service.** "Ask your data" runs Qwen2.5-Coder 1.5B in the
+  browser through WebLLM, so questions, schema and results stay on the device.
+  Where WebGPU is missing it falls back to the server, which calls a model you
+  host yourself (Ollama, llama.cpp or vLLM) through `apps/api/src/app/ai/llm.py`.
+  The other AI features (Ask AI, Fix, Explain, the analyst) use that same
+  self-hosted server model.
 - **AI chat tools execute in the browser.** The backend runs the model loop and
   brokers tool calls; the browser runs them against DuckDB-WASM and POSTs
   results back. SQL-bearing calls are validated server-side before dispatch, so
@@ -199,11 +203,32 @@ isn't there. Signing in adds cloud save; it never moves where queries run.
 | Sign up / sign in / sign out, session restore | done |
 | Cloud workspaces: switcher, save, open, conflict prompt | done |
 | Share links + read-only `/w/{token}` page + fork | done |
+| Ask your data: plain English → SQL → one-sentence answer, model in the browser | done |
 | AI: Ask (NL→SQL), Fix-my-query, Explain | done |
 | AI analyst — ask in English, agent runs many queries, answers | done |
 | AI: insights panel | **not built** |
 | OAuth sign-in buttons (Google/GitHub) | **not built** — API supports it |
 | Raw file upload to S3 from the browser | **not built** — API supports it |
+
+### Ask your data
+
+For people who don't write SQL. Type a question such as *"How many customers
+earn more than ₹30,000 a year, and what is the total if each gets a bonus of 20%
+of their yearly salary?"* and get one sentence back:
+
+1. The model gets the table schema plus three example values per column and
+   writes one DuckDB query, with a `RULES:` line saying how it read the question.
+2. The query is checked: one statement, read-only, no file or URL reads
+   (`lib/ask/sql.ts`).
+3. DuckDB-WASM runs it in the browser. On an error the model gets the error and
+   one retry.
+4. The model turns the result into a sentence using only its numbers.
+
+The panel shows the answer, "How I read it" (the rules), a small result table,
+and the SQL behind "Show query". The pipeline is model-agnostic
+(`lib/ask/pipeline.ts`): `lib/ask/models.ts` picks the in-browser model
+(about 1 GB, downloaded once and cached; needs WebGPU) or the server fallback
+(`POST /api/v1/ai/complete`), and the user's choice is remembered.
 
 ### The analyst
 
@@ -215,21 +240,23 @@ tables. Every query it runs is shown in the panel as it runs — an answer deriv
 from six queries you can't see isn't something a data person should be asked to
 trust.
 
-**It is the one feature that sends your data off the machine.** To answer a
-question the agent must read results back, so up to 50 rows per query —
-including real values — go to the model. That is gated behind a one-time
-explicit consent dialog, revocable under Privacy, and it is the only place in
-this product where cell values leave the browser. Everything else — importing,
-querying, charting, dashboards, and the other AI features — sends schema at
-most.
+**It sends results to the workbench server's model.** To answer a question the
+agent must read results back, so up to 50 rows per query — including real
+values — go to the self-hosted model. That is gated behind a one-time explicit
+consent dialog, revocable under Privacy. The only other path where cell values
+leave the browser is "Ask your data" with the server model, which the panel
+states before the user picks it; with the in-browser model nothing leaves.
+Everything else — importing, querying, charting, dashboards, and the other AI
+features — sends schema at most.
 
 What runs where, now that both halves talk:
 
 - <http://localhost:3000> — the workbench. Still fully usable signed-out and
   offline; the sample data, SQL, charts and dashboards need no server.
 - Sign in (top right) — adds cloud workspaces and share links.
-- **AI buttons appear but return 503 until `GEMINI_API_KEY` is set.** That is
-  the server saying it isn't configured, not a client bug.
+- **Ask your data** works with no server at all in a WebGPU browser. The
+  server-side AI buttons return 503 until `LLM_BASE_URL` points at a model
+  server; `docker compose up` starts one (`ollama`) and pulls the model.
 
 ## 6. Running it
 
@@ -292,26 +319,17 @@ settings (database URL, JWT secret, CORS origins, MinIO credentials) live in
 | Variable | Effect if unset |
 |---|---|
 | `ENVIRONMENT` | Defaults to `production`. The dev stack sets `development` |
-| `GEMINI_API_KEY_DEV` | AI is off **when `ENVIRONMENT=development`** — i.e. the local stack |
-| `GEMINI_API_KEY` | AI is off when `ENVIRONMENT=production` |
-| `AI_MODEL` | Defaults to the backend's own default |
+| `LLM_BASE_URL` | Server-side AI is off (the in-browser model still works). Compose sets `http://ollama:11434/v1` |
+| `LLM_API_KEY` | Not sent; only needed for a model server that requires one |
+| `AI_MODEL` | `qwen2.5-coder:7b` |
 | `GOOGLE_*` / `GITHUB_*` | That OAuth provider simply isn't offered |
 | `S3_BUCKET` | Storage endpoints return 503 |
 
-**Two Gemini keys, picked by environment.** `docker compose up` runs as
-`ENVIRONMENT=development`, so it spends `GEMINI_API_KEY_DEV`; a production
-deployment leaves `ENVIRONMENT` unset and spends `GEMINI_API_KEY`.
-
-**There is no fallback between them, deliberately.** If you are running locally
-and only `GEMINI_API_KEY` is set, AI reports itself unconfigured rather than
-quietly billing production from your laptop — the message names the variable to
-set. Get a key at <https://aistudio.google.com/apikey>, put it in `.env` as
-`GEMINI_API_KEY_DEV`, then `docker compose up -d api`.
-
-Two failure modes are distinguished on purpose, because Gemini muddles them: an
-invalid key comes back as a generic **HTTP 400**, so the error mapper reads the
-body and answers `not_configured`; an unavailable `AI_MODEL` answers
-`model_not_found`.
+**The model server is yours.** Any OpenAI-compatible `/chat/completions`
+endpoint works: Ollama, llama.cpp's `llama-server`, or vLLM. The compose stack's
+`ollama-pull` service downloads `AI_MODEL` on first start (several GB, once).
+On a machine without a GPU it runs on the CPU, slowly; a 1.5B or 3B model
+(`qwen2.5-coder:1.5b`) is the practical choice there.
 
 ## 7. Knowledge transfer
 
@@ -359,24 +377,24 @@ rather than here. The ones most worth reading before changing anything:
 - [`lib/telemetry/telemetry.ts`](apps/web/src/lib/telemetry/telemetry.ts) —
   opt-in, counts-only, never transmitted, with no payload parameter through
   which a table name or cell value could leak.
-- [`ai/llm.py`](apps/api/src/app/ai/llm.py) — the whole provider surface. Two
-  things there are load-bearing rather than tuning: automatic function calling
-  is disabled (our tools run in the *user's browser*, so a server-side
-  auto-invoke loop would be wrong in a way that fails quietly), and Gemini
-  reports an invalid API key as a generic **HTTP 400**, not 401 — so the error
-  mapper reads the body to keep "your key is wrong" from surfacing as "the AI
-  service rejected the request".
+- [`ai/llm.py`](apps/api/src/app/ai/llm.py) — the whole model-server surface.
+  It never runs a tool (our tools run in the *user's browser*), and it hands a
+  streamed tool call over only once its JSON arguments are complete.
+- [`lib/ask/sql.ts`](apps/web/src/lib/ask/sql.ts) — why a read-only check is
+  not enough: DuckDB can read URLs, so model-written SQL may not call
+  `read_*` or name a remote path.
 
-### Swapping the model provider
+### Swapping the model
 
-`ai/llm.py` is the only file that imports the SDK. `service.py` and
-`chat_service.py` deal in plain dicts and a normalised `_call_model` event
-(`{"type": "final", "message", "text", "calls", "usage"}`), which is also the
-seam the tests script — so a future provider change means rewriting that one
-file, not the agent loop. The browser contract is insulated too: Gemini leaves
-`FunctionCall.id` unset for non-parallel calls, so `llm.function_calls_of`
-synthesises one, and the frontend's `tool_use_id` round-trip never learns which
-provider is behind it.
+Server: `ai/llm.py` is the only file that talks to the model server.
+`service.py` and `chat_service.py` deal in plain dicts and a normalised
+`_call_model` event (`{"type": "final", "message", "text", "calls", "usage"}`),
+which is also the seam the tests script. To use another model, pull it and set
+`AI_MODEL`.
+
+Browser: change `BROWSER_MODEL_ID` in `lib/ask/models.ts` to another WebLLM
+prebuilt model (for example `Qwen2.5-Coder-3B-Instruct-q4f16_1-MLC` for better
+accuracy at about twice the download).
 
 ### Testing
 

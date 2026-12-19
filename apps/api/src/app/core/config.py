@@ -18,19 +18,16 @@ class Settings(BaseSettings):
     environment: Environment = "production"
 
     # -- AI ------------------------------------------------------------------
-    # Two keys, picked by `environment` — see `active_gemini_api_key`. Splitting
-    # them keeps local experimentation off the production quota and makes spend
-    # attributable per environment.
-    gemini_api_key: str = ""
-    gemini_api_key_dev: str = ""
-
-    # An alias rather than a pinned id, on purpose: a pinned model eventually
-    # returns "no longer available to new users" — a 404 at runtime for a
-    # default that used to work. The alias tracks the current Flash model, and
-    # a deployment that wants reproducibility pins AI_MODEL explicitly.
-    ai_model: str = "gemini-flash-latest"
-    # Maps to Gemini's thinking level: "low" | "medium" | "high".
-    ai_effort: str = "medium"
+    # A model server you run yourself; no third-party AI service is called.
+    # Any OpenAI-compatible `/chat/completions` endpoint works: Ollama
+    # (`http://ollama:11434/v1`), llama.cpp's `llama-server`, vLLM. Empty means
+    # the server-side AI endpoints are off (the browser can still run its own
+    # model).
+    llm_base_url: str = ""
+    # Only for servers that require a key (llama-server --api-key, vLLM).
+    llm_api_key: str = ""
+    # A model the server has pulled. Qwen2.5-Coder is strong at SQL for its size.
+    ai_model: str = "qwen2.5-coder:7b"
     ai_max_tokens: int = 2048
     # Phase 2 structured endpoints (clean/insights/charts) return larger JSON.
     ai_structured_max_tokens: int = 8192
@@ -126,36 +123,11 @@ class Settings(BaseSettings):
         return self.environment == "development"
 
     @property
-    def active_gemini_api_key(self) -> str:
-        """The key this environment is allowed to spend.
-
-        **There is deliberately no fallback to the production key.** If
-        `ENVIRONMENT=development` and `GEMINI_API_KEY_DEV` is unset, the AI
-        endpoints report themselves unconfigured — exactly as they already do
-        when no key is set at all — rather than quietly billing production from
-        a developer's laptop. That silent fallback is the precise accident this
-        split exists to prevent, and it is the kind you only discover on an
-        invoice. Recovering is a one-line change either way: provide the dev
-        key, or set `ENVIRONMENT=production`.
-        """
-        return self.gemini_api_key_dev if self.is_development else self.gemini_api_key
-
-    @property
     def ai_unconfigured_reason(self) -> str | None:
-        """Why the AI endpoints are off, or None when they are on.
-
-        Returned to the caller so "nothing happens" is never the whole story —
-        a missing dev key and a missing production key are different mistakes
-        with different fixes.
-        """
-        if self.active_gemini_api_key:
+        """Why the server-side AI endpoints are off, or None when they are on."""
+        if self.llm_base_url:
             return None
-        if self.is_development:
-            return (
-                "AI is not configured for the development environment. Set GEMINI_API_KEY_DEV, "
-                "or set ENVIRONMENT=production to use GEMINI_API_KEY."
-            )
-        return "AI is not configured on this server."
+        return "No model server is configured on this server (set LLM_BASE_URL)."
 
 
 @lru_cache

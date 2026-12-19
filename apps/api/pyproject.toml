@@ -6,7 +6,6 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "google-genai>=1.0",
     "sqlglot>=25.0",
     "pydantic-settings>=2.4",
     "pydantic[email]>=2.9",
@@ -42,7 +41,7 @@ asyncio_mode = "auto"
 pythonpath = ["src"]
 testpaths = ["tests", "evals"]
 markers = [
-    "eval: live-model evaluation runs (require GEMINI_API_KEY; run with -m eval)",
+    "eval: live-model evaluation runs (require LLM_BASE_URL; run with -m eval)",
     "perf: timing budgets; noisy on shared CI runners (run with -m perf)",
 ]
 addopts = "-m 'not eval and not perf'"

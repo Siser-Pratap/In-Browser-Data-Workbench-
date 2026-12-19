@@ -6,6 +6,7 @@ import {
   Database,
   History,
   LayoutDashboard,
+  MessageCircleQuestion,
   Moon,
   PanelLeft,
   ShieldCheck,
@@ -42,6 +43,8 @@ export function TopBar() {
   const historyOpen = useUiStore((state) => state.historyOpen);
   const toggleAnalyst = useUiStore((state) => state.toggleAnalyst);
   const analystOpen = useUiStore((state) => state.analystOpen);
+  const toggleAsk = useUiStore((state) => state.toggleAsk);
+  const askOpen = useUiStore((state) => state.askOpen);
   const view = useUiStore((state) => state.view);
   const setView = useUiStore((state) => state.setView);
   const setPaletteOpen = useUiStore((state) => state.setPaletteOpen);
@@ -130,7 +133,9 @@ export function TopBar() {
             do talk to a server. The narrower sentence is the one that stays
             true, so it's the one shown. */}
         <span className="mr-2 hidden text-xs text-[var(--color-ink-muted)] xl:inline">
-          {apiConfigured() ? 'Your data stays in your browser' : 'Runs entirely in your browser'}
+          {apiConfigured()
+            ? 'Your data stays in your browser'
+            : 'Runs entirely in your browser'}
         </span>
 
         <WorkspaceSwitcher />
@@ -150,6 +155,24 @@ export function TopBar() {
         >
           <Command className="size-3.5" aria-hidden />
           <span className="hidden sm:inline">⌘K</span>
+        </button>
+
+        {/* Not gated on the API: the model can run in this browser. */}
+        <button
+          type="button"
+          onClick={toggleAsk}
+          aria-pressed={askOpen}
+          className={cn(
+            'flex items-center gap-1.5 rounded px-2 py-1.5 text-xs hover:bg-[var(--color-surface-raised)]',
+            askOpen
+              ? 'text-[var(--color-accent)]'
+              : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]',
+          )}
+          aria-label="Toggle Ask your data"
+          title="Ask a question in plain English and get a one-sentence answer"
+        >
+          <MessageCircleQuestion className="size-3.5" />
+          <span className="hidden lg:inline">Ask</span>
         </button>
 
         {apiConfigured() && (

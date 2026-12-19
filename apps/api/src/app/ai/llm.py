@@ -1,172 +1,130 @@
-"""The Gemini seam.
+"""The model seam: a self-hosted, OpenAI-compatible model server.
 
-Everything provider-specific lives here: client construction, request config,
-usage accounting, and the mapping from SDK exceptions to the error events the
-SSE contract defines. `service.py` and `chat_service.py` deal in plain dicts and
-never import `google.genai` directly, so swapping providers again means
-rewriting this file and nothing else.
+Everything provider-specific lives here: the HTTP client, request building,
+usage accounting, and the mapping from failures to the error events the SSE
+contract defines. `service.py` and `chat_service.py` deal in plain dicts and
+the small response objects below, so changing the model server means changing
+this file and nothing else.
 
-Two Gemini specifics are worth stating up front because they are easy to get
-wrong and fail quietly:
+No third-party AI service is called. `LLM_BASE_URL` points at a model server
+you run yourself — Ollama (`http://ollama:11434/v1`), llama.cpp's `llama-server`
+or vLLM all speak the same `/chat/completions` protocol.
 
-**Automatic function calling is switched off, always.** The SDK will happily
-execute tool calls itself and hand back only the final answer. That would be
-catastrophic here: our tools are executed *in the user's browser* against their
-local DuckDB, so a server-side auto-invocation loop would either fail or, worse,
-change what the agent is allowed to touch. `disable=True` is not a tuning knob.
+The conversation is kept in a provider-neutral shape (`{"role", "parts"}`, with
+text, `function_call` and `function_response` parts) and translated to the
+OpenAI message format on each request. Two rules follow from the browser
+executing our tools:
 
-**Roles are `user` and `model`.** There is no `assistant` role. A conversation
-built with the wrong role name is accepted by the type system and rejected — or
-silently mishandled — by the API.
+**The server never runs a tool.** A tool call is returned to the agent loop,
+which forwards it to the browser; nothing here executes one.
+
+**Tool calls are only surfaced once complete.** A streamed call arrives as
+fragments of JSON; it is assembled here and handed over whole at the end of the
+stream, so the loop never sees half an argument object.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
-from google import genai
-from google.genai import errors as genai_errors
-from google.genai import types
+import httpx
 
-# Gemini's own vocabulary, so the rest of the codebase doesn't have to know it.
 ROLE_USER = "user"
 ROLE_MODEL = "model"
 
-_THINKING_LEVELS = {
-    "minimal": types.ThinkingLevel.MINIMAL,
-    "low": types.ThinkingLevel.LOW,
-    "medium": types.ThinkingLevel.MEDIUM,
-    "high": types.ThinkingLevel.HIGH,
-}
+
+# -- request config ----------------------------------------------------------
 
 
-def build_client(api_key: str) -> genai.Client:
-    """A client for the configured key.
-
-    Constructed even when the key is empty so the service can be instantiated
-    at import time; every endpoint checks `settings.ai_unconfigured_reason`
-    before it calls anything, so an empty key surfaces as a 503 rather than a
-    crash. Which key that is depends on the environment — see
-    `Settings.active_gemini_api_key`.
-    """
-    return genai.Client(api_key=api_key or "unset")
-
-
-def thinking_config(effort: str) -> types.ThinkingConfig:
-    """Map our `ai_effort` setting onto Gemini's thinking level."""
-    return types.ThinkingConfig(
-        thinking_level=_THINKING_LEVELS.get(effort.lower(), types.ThinkingLevel.MEDIUM)
-    )
+@dataclass
+class GenerationConfig:
+    system_instruction: str
+    max_output_tokens: int
+    output_schema: dict[str, Any] | None = None
+    tools: list[dict[str, Any]] | None = None
+    force_no_tools: bool = False
 
 
 def generation_config(
     *,
     system_instruction: str,
     max_output_tokens: int,
-    effort: str,
     output_schema: dict[str, Any] | None = None,
     tools: list[dict[str, Any]] | None = None,
     force_no_tools: bool = False,
-) -> types.GenerateContentConfig:
+) -> GenerationConfig:
     """Build one request config.
 
     `output_schema` and `tools` are mutually exclusive in practice: a response
-    constrained to a JSON schema has no room to emit a function call, and asking
-    for both is a request the model cannot satisfy.
+    constrained to a JSON schema has no room to emit a function call.
     """
-    config = types.GenerateContentConfig(
+    return GenerationConfig(
         system_instruction=system_instruction,
         max_output_tokens=max_output_tokens,
-        thinking_config=thinking_config(effort),
-        # See the module docstring: our tools run in the browser.
-        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        output_schema=output_schema,
+        tools=None if output_schema is not None else tools,
+        force_no_tools=force_no_tools,
     )
 
-    if output_schema is not None:
-        # `response_json_schema` takes standard JSON Schema, which is what
-        # `structured.py` already produces — no second schema dialect to keep in
-        # step with the Pydantic models.
-        config.response_mime_type = "application/json"
-        config.response_json_schema = output_schema
-        return config
 
-    if tools is not None:
-        config.tools = [
-            types.Tool(
-                function_declarations=[
-                    types.FunctionDeclaration(
-                        name=tool["name"],
-                        description=tool.get("description", ""),
-                        parameters_json_schema=tool.get("input_schema"),
-                    )
-                    for tool in tools
-                ]
-            )
-        ]
-
-    if force_no_tools:
-        # The wrap-up turn: the model must answer in prose rather than reach for
-        # another tool, which is how a capped conversation still terminates with
-        # something useful.
-        config.tool_config = types.ToolConfig(
-            function_calling_config=types.FunctionCallingConfig(
-                mode=types.FunctionCallingConfigMode.NONE
-            )
-        )
-
-    return config
+# -- responses ---------------------------------------------------------------
 
 
-def usage_of(response: Any) -> dict[str, int]:
-    """Token counts, in the shape the budget and the SSE contract expect.
+@dataclass
+class FunctionCall:
+    id: str
+    name: str
+    args: dict[str, Any]
 
-    Thinking tokens are billed and are therefore counted as output — leaving
-    them out would let a reasoning-heavy conversation quietly overrun the daily
-    budget it is supposed to be bounded by.
-    """
-    metadata = getattr(response, "usage_metadata", None)
-    if metadata is None:
-        return {"input_tokens": 0, "output_tokens": 0}
-    output = int(metadata.candidates_token_count or 0) + int(
-        getattr(metadata, "thoughts_token_count", 0) or 0
+
+@dataclass
+class Part:
+    text: str | None = None
+    function_call: FunctionCall | None = None
+
+
+@dataclass
+class Response:
+    parts: list[Part] = field(default_factory=list)
+    usage: dict[str, int] = field(
+        default_factory=lambda: {"input_tokens": 0, "output_tokens": 0}
     )
-    return {"input_tokens": int(metadata.prompt_token_count or 0), "output_tokens": output}
 
 
-def text_of(response: Any) -> str:
-    """Concatenate the text parts of a response, ignoring thoughts and calls."""
-    return "".join(part.text or "" for part in _parts(response) if part.text and not part.thought)
+def usage_of(response: Response) -> dict[str, int]:
+    return dict(response.usage)
 
 
-def function_calls_of(response: Any) -> list[dict[str, Any]]:
-    """Every function call in a response, with an id guaranteed to exist.
-
-    Gemini populates `FunctionCall.id` for parallel calls but may leave it unset
-    otherwise, while our browser contract requires a stable id to echo back with
-    each result. Synthesising one when it is missing keeps that contract
-    unchanged — the frontend never learns which provider is behind it.
-    """
-    calls: list[dict[str, Any]] = []
-    for index, part in enumerate(_parts(response)):
-        call = part.function_call
-        if call is None:
-            continue
-        calls.append(
-            {
-                "id": call.id or f"call_{index}",
-                "name": call.name or "",
-                "input": dict(call.args or {}),
-            }
-        )
-    return calls
+def text_of(response: Response) -> str:
+    return "".join(part.text or "" for part in response.parts if part.text)
 
 
-def _parts(response: Any) -> list[Any]:
-    candidates = getattr(response, "candidates", None) or []
-    if not candidates:
-        return []
-    content = getattr(candidates[0], "content", None)
-    return list(getattr(content, "parts", None) or [])
+def function_calls_of(response: Response) -> list[dict[str, Any]]:
+    """Every function call in a response, as `{id, name, input}`."""
+    return [
+        {"id": part.function_call.id, "name": part.function_call.name,
+         "input": dict(part.function_call.args)}
+        for part in response.parts
+        if part.function_call is not None
+    ]
+
+
+def model_parts(response: Response) -> dict[str, Any]:
+    """The assistant turn, kept for the next request: text and calls both."""
+    parts: list[dict[str, Any]] = []
+    for part in response.parts:
+        if part.function_call is not None:
+            call = part.function_call
+            parts.append(
+                {"function_call": {"id": call.id, "name": call.name, "args": dict(call.args)}}
+            )
+        elif part.text:
+            parts.append({"text": part.text})
+    return {"role": ROLE_MODEL, "parts": parts}
 
 
 # -- conversation building ---------------------------------------------------
@@ -180,89 +138,259 @@ def model_text(text: str) -> dict[str, Any]:
     return {"role": ROLE_MODEL, "parts": [{"text": text}]}
 
 
-def model_parts(response: Any) -> dict[str, Any]:
-    """The assistant turn, preserved verbatim for the next request.
-
-    Text and function calls both have to survive: dropping the calls would leave
-    the following `function_response` parts with nothing to answer, which the
-    API rejects.
-
-    **`thought_signature` must survive too, and this is the subtle one.**
-    Thinking models attach an opaque signature to the part carrying a function
-    call, and it has to be echoed back with that part when the conversation
-    continues. Drop it and the *next* request fails with "Function call is
-    missing a thought_signature in functionCall parts" — so the failure lands on
-    the resume, one step away from the code that caused it, and only for tool
-    calls. It is why the agent loop cannot simply rebuild parts from name+args.
-    """
-    parts: list[dict[str, Any]] = []
-    for part in _parts(response):
-        if part.function_call is not None:
-            entry: dict[str, Any] = {
-                "function_call": {
-                    "id": part.function_call.id,
-                    "name": part.function_call.name,
-                    "args": dict(part.function_call.args or {}),
-                }
-            }
-            if part.thought_signature is not None:
-                entry["thought_signature"] = part.thought_signature
-            parts.append(entry)
-        elif part.text and not part.thought:
-            entry = {"text": part.text}
-            if part.thought_signature is not None:
-                entry["thought_signature"] = part.thought_signature
-            parts.append(entry)
-    return {"role": ROLE_MODEL, "parts": parts}
-
-
 def function_response_part(call_id: str, name: str, payload: Any) -> dict[str, Any]:
-    """One tool result.
-
-    `response` must be an object — a bare string or list is rejected — so
-    non-dict payloads are wrapped rather than sent as-is.
-    """
+    """One tool result. Non-dict payloads are wrapped so the shape is uniform."""
     response = payload if isinstance(payload, dict) else {"result": payload}
     return {"function_response": {"id": call_id, "name": name, "response": response}}
 
 
-# -- errors ------------------------------------------------------------------
+def to_openai_messages(system: str, contents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Translate the neutral conversation into OpenAI chat messages."""
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for turn in contents:
+        parts = turn.get("parts", [])
+        if turn.get("role") == ROLE_MODEL:
+            text = "".join(p.get("text", "") for p in parts if "text" in p)
+            calls = [
+                {
+                    "id": p["function_call"]["id"],
+                    "type": "function",
+                    "function": {
+                        "name": p["function_call"]["name"],
+                        "arguments": json.dumps(p["function_call"].get("args") or {}),
+                    },
+                }
+                for p in parts
+                if "function_call" in p
+            ]
+            message: dict[str, Any] = {"role": "assistant", "content": text}
+            if calls:
+                message["tool_calls"] = calls
+            messages.append(message)
+            continue
+        # A user turn may carry tool results, typed text, or both.
+        for p in parts:
+            if "function_response" in p:
+                result = p["function_response"]
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": result["id"],
+                        "name": result["name"],
+                        "content": json.dumps(result["response"], default=str),
+                    }
+                )
+        text = "".join(p.get("text", "") for p in parts if "text" in p)
+        if text:
+            messages.append({"role": "user", "content": text})
+    return messages
 
-APIError = genai_errors.APIError
+
+def request_body(
+    model: str, contents: list[dict[str, Any]], config: GenerationConfig, stream: bool
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": to_openai_messages(config.system_instruction, contents),
+        "max_tokens": config.max_output_tokens,
+        "stream": stream,
+    }
+    if stream:
+        body["stream_options"] = {"include_usage": True}
+    if config.output_schema is not None:
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "output", "schema": config.output_schema},
+        }
+    elif config.tools:
+        body["tools"] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool["name"],
+                    "description": tool.get("description", ""),
+                    "parameters": tool.get("input_schema") or {"type": "object"},
+                },
+            }
+            for tool in config.tools
+        ]
+        if config.force_no_tools:
+            body["tool_choice"] = "none"
+    return body
+
+
+def _usage(raw: dict[str, Any] | None) -> dict[str, int]:
+    raw = raw or {}
+    return {
+        "input_tokens": int(raw.get("prompt_tokens") or 0),
+        "output_tokens": int(raw.get("completion_tokens") or 0),
+    }
+
+
+def _args(raw: str | None) -> dict[str, Any]:
+    try:
+        value = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def response_from_message(message: dict[str, Any], usage: dict[str, Any] | None) -> Response:
+    parts: list[Part] = []
+    if message.get("content"):
+        parts.append(Part(text=message["content"]))
+    for index, call in enumerate(message.get("tool_calls") or []):
+        fn = call.get("function") or {}
+        parts.append(
+            Part(
+                function_call=FunctionCall(
+                    id=call.get("id") or f"call_{index}",
+                    name=fn.get("name") or "",
+                    args=_args(fn.get("arguments")),
+                )
+            )
+        )
+    return Response(parts=parts, usage=_usage(usage))
+
+
+# -- client ------------------------------------------------------------------
+
+
+class APIError(Exception):
+    """A failed call to the model server; `code` is the HTTP status, if any."""
+
+    def __init__(self, message: str, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class _Models:
+    def __init__(self, client: LocalModelClient) -> None:
+        self._client = client
+
+    async def generate_content(
+        self, *, model: str, contents: list[dict[str, Any]], config: GenerationConfig
+    ) -> Response:
+        data = await self._client.post(request_body(model, contents, config, stream=False))
+        choice = (data.get("choices") or [{}])[0]
+        return response_from_message(choice.get("message") or {}, data.get("usage"))
+
+    async def generate_content_stream(
+        self, *, model: str, contents: list[dict[str, Any]], config: GenerationConfig
+    ) -> AsyncIterator[Response]:
+        return self._client.stream(request_body(model, contents, config, stream=True))
+
+
+class LocalModelClient:
+    """A minimal async client for `/chat/completions` on a self-hosted server."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str = "",
+        timeout: float = 120.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.timeout = timeout
+        self.transport = transport
+        self.aio = SimpleNamespace(models=_Models(self))
+
+    @property
+    def url(self) -> str:
+        return f"{self.base_url}/chat/completions"
+
+    async def post(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as http:
+                resp = await http.post(self.url, json=body, headers=self.headers)
+        except httpx.HTTPError as e:
+            raise APIError(f"model server unreachable: {e}") from e
+        if resp.status_code >= 400:
+            raise APIError(resp.text[:500], resp.status_code)
+        return resp.json()
+
+    async def stream(self, body: dict[str, Any]) -> AsyncIterator[Response]:
+        calls: dict[int, dict[str, str]] = {}
+        usage: dict[str, Any] | None = None
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as http:
+                async with http.stream(
+                    "POST", self.url, json=body, headers=self.headers
+                ) as resp:
+                    if resp.status_code >= 400:
+                        detail = (await resp.aread()).decode(errors="replace")[:500]
+                        raise APIError(detail, resp.status_code)
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        chunk = json.loads(payload)
+                        usage = chunk.get("usage") or usage
+                        for choice in chunk.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            if delta.get("content"):
+                                yield Response(parts=[Part(text=delta["content"])])
+                            for fragment in delta.get("tool_calls") or []:
+                                slot = calls.setdefault(
+                                    fragment.get("index", len(calls)),
+                                    {"id": "", "name": "", "arguments": ""},
+                                )
+                                fn = fragment.get("function") or {}
+                                slot["id"] = fragment.get("id") or slot["id"]
+                                slot["name"] += fn.get("name") or ""
+                                slot["arguments"] += fn.get("arguments") or ""
+        except httpx.HTTPError as e:
+            raise APIError(f"model server unreachable: {e}") from e
+
+        final = response_from_message(
+            {
+                "tool_calls": [
+                    {"id": c["id"], "function": {"name": c["name"], "arguments": c["arguments"]}}
+                    for _, c in sorted(calls.items())
+                ]
+            },
+            usage,
+        )
+        yield final
+
+
+def build_client(base_url: str, api_key: str = "") -> LocalModelClient:
+    """A client for the configured server.
+
+    Constructed even when no URL is set so the services can be instantiated at
+    import time; every endpoint checks `settings.ai_unconfigured_reason` first,
+    so a missing URL surfaces as a 503 rather than a crash.
+    """
+    return LocalModelClient(base_url or "http://unset.invalid/v1", api_key)
+
+
+# -- errors ------------------------------------------------------------------
 
 
 def error_event(exc: Exception) -> dict[str, str]:
-    """Map an SDK failure onto the SSE `error` event the clients understand.
-
-    Status codes rather than exception classes: the SDK groups everything under
-    `ClientError`/`ServerError`, so the code is the only thing that distinguishes
-    "your key is wrong" from "you are going too fast".
-
-    The two 400 cases are worth separating and are the reason this reads the
-    message body at all. Gemini answers a bad key with **400 INVALID_ARGUMENT /
-    API_KEY_INVALID**, not the 401 you would expect — so without this the single
-    most likely misconfiguration would surface to the user as the generic "the
-    AI service rejected the request", which says nothing about what to fix.
-    """
-    status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-    detail = str(exc)
-
-    if status in (401, 403) or "API_KEY_INVALID" in detail:
+    """Map a model-server failure onto the SSE `error` event clients understand."""
+    status = getattr(exc, "code", None)
+    if status in (401, 403):
         return _error(
-            "not_configured",
-            "AI is not configured on this server (missing or invalid API key).",
+            "not_configured", "The model server rejected the request (check LLM_API_KEY)."
         )
     if status == 429:
-        return _error("upstream_rate_limited", "The AI service is rate-limited; try again shortly.")
-    if status == 404 or "NOT_FOUND" in detail:
+        return _error("upstream_rate_limited", "The model server is busy; try again shortly.")
+    if status == 404:
         return _error(
             "model_not_found",
-            "The configured AI model was not found. Check AI_MODEL against the models your "
-            "Gemini key can access.",
+            "The configured model was not found on the model server. Pull it first "
+            "(for Ollama: `ollama pull <AI_MODEL>`).",
         )
+    if status is None:
+        return _error("upstream_error", "The model server is not reachable.")
     if status == 400:
-        return _error("upstream_error", "The AI service rejected the request.")
-    return _error("upstream_error", "The AI service failed to respond.")
+        return _error("upstream_error", "The model server rejected the request.")
+    return _error("upstream_error", "The model server failed to respond.")
 
 
 def _error(code: str, message: str) -> dict[str, str]:

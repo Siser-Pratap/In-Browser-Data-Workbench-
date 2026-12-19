@@ -90,8 +90,8 @@ def test_invalid_sql_without_successful_correction_errors(settings, monkeypatch)
     assert error["code"] == "validation_failed"
 
 
-def test_missing_api_key_returns_503(sales_table):
-    settings = Settings(gemini_api_key="", _env_file=None)
+def test_missing_model_server_returns_503(sales_table):
+    settings = Settings(llm_base_url="", _env_file=None)
     client = make_client(settings, "")
     assert client.post("/api/v1/ai/sql", json=BODY).status_code == 503
 
@@ -118,3 +118,84 @@ def test_explain_endpoint_streams_plaintext(settings):
 def test_endpoints_reject_invalid_bodies(settings, path):
     client = make_client(settings, "")
     assert client.post(path, json={}).status_code == 422
+
+
+# -- server fallback for the browser's model -----------------------------------
+
+
+def _fake_model_server(app, handler):
+    import httpx
+
+    from app.ai import llm
+
+    app.state.ai_service.client = llm.LocalModelClient(
+        "http://llm.test/v1", transport=httpx.MockTransport(handler)
+    )
+
+
+def test_status_reports_whether_a_model_server_is_configured(settings):
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/api/v1/ai/status").json() == {
+            "available": True,
+            "model": settings.ai_model,
+        }
+    off = Settings(llm_base_url="", _env_file=None)
+    with TestClient(create_app(off)) as c:
+        assert c.get("/api/v1/ai/status").json() == {"available": False, "model": None}
+
+
+def test_complete_proxies_one_completion(settings):
+    import httpx
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "SELECT COUNT(*) FROM sales"}}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 8},
+        })
+
+    app = create_app(settings)
+    with TestClient(app) as c:
+        _fake_model_server(app, handler)
+        resp = c.post("/api/v1/ai/complete", json={
+            "messages": [
+                {"role": "system", "content": "Write DuckDB SQL."},
+                {"role": "user", "content": "How many sales?"},
+            ],
+            "max_tokens": 64,
+        })
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "text": "SELECT COUNT(*) FROM sales",
+        "usage": {"input_tokens": 40, "output_tokens": 8},
+    }
+    assert seen["messages"][0] == {"role": "system", "content": "Write DuckDB SQL."}
+    assert seen["messages"][1] == {"role": "user", "content": "How many sales?"}
+    assert seen["max_tokens"] == 64
+
+
+def test_complete_reports_an_unreachable_model_server(settings):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    app = create_app(settings)
+    with TestClient(app) as c:
+        _fake_model_server(app, handler)
+        resp = c.post("/api/v1/ai/complete", json={
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+    assert resp.status_code == 502
+    assert resp.json()["detail"] == "The model server is not reachable."
+
+
+def test_complete_without_a_model_server_is_503():
+    app = create_app(Settings(llm_base_url="", _env_file=None))
+    with TestClient(app) as c:
+        resp = c.post("/api/v1/ai/complete", json={
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+    assert resp.status_code == 503

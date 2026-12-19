@@ -1,4 +1,4 @@
-"""NL->SQL service: streams Gemini output, validates it, self-corrects once.
+"""NL->SQL service: streams model output, validates it, self-corrects once.
 
 Event stream contract (each yielded dict becomes one SSE event):
   {"type": "delta", "text": ...}                 incremental model text
@@ -36,6 +36,8 @@ from .schemas import (
     ChartSuggestResponse,
     CleanRequest,
     CleanResponse,
+    CompleteRequest,
+    CompleteResponse,
     InsightsRequest,
     InsightsResponse,
     SqlExplainRequest,
@@ -52,7 +54,7 @@ class AIService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.budget = TokenBudget(daily_limit=settings.ai_daily_token_budget)
-        self.client = llm.build_client(settings.active_gemini_api_key)
+        self.client = llm.build_client(settings.llm_base_url, settings.llm_api_key)
 
     # -- public entry points -------------------------------------------------
 
@@ -76,6 +78,31 @@ class AIService:
             FIX_SYSTEM_PROMPT, user_message, request.tables, user_id
         ):
             yield event
+
+    async def complete(self, request: CompleteRequest, user_id: str) -> CompleteResponse:
+        """One plain completion: the fallback when the browser can't run a model.
+
+        The browser builds the prompts (it holds the schema and runs the SQL);
+        the server only lends its model. System messages are folded into the
+        system instruction so the conversation keeps the neutral shape.
+        """
+        self.budget.check(user_id)
+        system = "\n\n".join(m.content for m in request.messages if m.role == "system")
+        contents = [
+            llm.model_text(m.content) if m.role == "assistant" else llm.user_text(m.content)
+            for m in request.messages
+            if m.role != "system"
+        ]
+        response = await self.client.aio.models.generate_content(
+            model=self.settings.ai_model,
+            contents=contents,
+            config=llm.generation_config(
+                system_instruction=system, max_output_tokens=request.max_tokens
+            ),
+        )
+        usage = llm.usage_of(response)
+        self.budget.record(user_id, usage["input_tokens"] + usage["output_tokens"])
+        return CompleteResponse(text=llm.text_of(response), usage=usage)
 
     async def stream_explain(
         self, request: SqlExplainRequest, user_id: str
@@ -334,7 +361,6 @@ class AIService:
             config=llm.generation_config(
                 system_instruction=system,
                 max_output_tokens=self.settings.ai_structured_max_tokens,
-                effort=self.settings.ai_effort,
                 output_schema=output_schema,
             ),
         )
@@ -359,7 +385,7 @@ class AIService:
         )
 
         # The whole response is accumulated so the final chunk's usage metadata
-        # can be read; Gemini reports usage per chunk, and only the last one is
+        # can be read; the model server reports usage only on the last chunk, which is
         # complete for the turn.
         usage = {"input_tokens": 0, "output_tokens": 0}
         stream = await self.client.aio.models.generate_content_stream(
@@ -368,7 +394,6 @@ class AIService:
             config=llm.generation_config(
                 system_instruction=system,
                 max_output_tokens=max_tokens,
-                effort=self.settings.ai_effort,
                 output_schema=output_schema,
             ),
         )
@@ -402,7 +427,6 @@ class AIService:
             config=llm.generation_config(
                 system_instruction=system,
                 max_output_tokens=self.settings.ai_max_tokens,
-                effort=self.settings.ai_effort,
             ),
         )
         usage = llm.usage_of(response)

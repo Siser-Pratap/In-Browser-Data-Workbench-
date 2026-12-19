@@ -8,16 +8,20 @@ from fastapi.responses import StreamingResponse
 from ..core.config import Settings
 from ..core.deps import OptionalUserId
 from ..core.ratelimit import rate_limit
+from . import llm
 from .budget import BudgetExceededError
 from .chat_service import ChatService
 from .chat_session import NotAwaitingToolsError, SessionNotFoundError
 from .schemas import (
+    AIStatus,
     ChartSuggestRequest,
     ChatCreateRequest,
     ChatCreateResponse,
     ChatMessageRequest,
     ChatToolResultRequest,
     CleanRequest,
+    CompleteRequest,
+    CompleteResponse,
     InsightsRequest,
     SqlExplainRequest,
     SqlFixRequest,
@@ -72,6 +76,31 @@ def _stream(events: AsyncIterator[dict]) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/status", response_model=AIStatus, operation_id="aiStatus")
+async def ai_status(settings: Annotated[Settings, Depends(get_app_settings)]) -> AIStatus:
+    """Whether this server has a model to fall back to."""
+    if settings.ai_unconfigured_reason:
+        return AIStatus(available=False)
+    return AIStatus(available=True, model=settings.ai_model)
+
+
+@router.post("/complete", response_model=CompleteResponse, operation_id="complete")
+async def complete(
+    body: CompleteRequest,
+    service: Service,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    user_id: OptionalUserId,
+) -> CompleteResponse:
+    """One completion from the self-hosted model, for browsers that can't run one."""
+    _check_budget(service, settings, user_id)
+    try:
+        return await service.complete(body, user_id)
+    except BudgetExceededError as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
+    except llm.APIError as e:
+        raise HTTPException(status_code=502, detail=llm.error_event(e)["message"]) from e
 
 
 @router.post("/sql", operation_id="generateSql")

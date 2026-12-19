@@ -6,14 +6,12 @@
 # background worker, and the three backing services they need. Both apps hot-
 # reload from your working tree — the source is bind-mounted, not baked in.
 #
-# There is no separate "ai" service on purpose. The AI layer is a router inside
-# the FastAPI app (apps/api/src/app/ai/), which is deliberate: the Gemini key
-# stays server-side and never reaches the browser. Starting the API *is*
-# starting AI development — set GEMINI_API_KEY_DEV in .env and the /ai endpoints
-# come up with it.
+# No third-party AI service is called. The browser runs its own model; the
+# `ollama` service here is the self-hosted fallback the API talks to, and
+# `ollama-pull` downloads the model into it on first start (several GB, once).
 #
 # Ports: web 3000, api 8000, postgres 5432, redis 6380 (6379 inside the
-# network), minio 9000 (console 9001). apps/api/docker-compose.yml is a
+# network), minio 9000 (console 9001), ollama 11434. apps/api/docker-compose.yml is a
 # backend-only stack that binds the same ports — run one or the other, not both.
 
 name: workbench
@@ -111,13 +109,9 @@ services:
       CORS_ORIGINS: http://localhost:3000
       FRONTEND_BASE_URL: http://localhost:3000
       OAUTH_REDIRECT_BASE: http://localhost:8000
-      # This stack is development, so the API spends GEMINI_API_KEY_DEV and
-      # never GEMINI_API_KEY — see Settings.active_gemini_api_key. Both are
-      # passed through so the same .env works for a production deploy too.
       ENVIRONMENT: development
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_API_KEY_DEV: ${GEMINI_API_KEY_DEV:-}
-      AI_MODEL: ${AI_MODEL:-gemini-flash-latest}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+      AI_MODEL: ${AI_MODEL:-qwen2.5-coder:7b}
       AI_DAILY_TOKEN_BUDGET: ${AI_DAILY_TOKEN_BUDGET:-200000}
       S3_BUCKET: ${S3_BUCKET:-workbench-dev}
       S3_ENDPOINT_URL: http://minio:9000
@@ -156,9 +150,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: dev-only-change-me
       ENVIRONMENT: development
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_API_KEY_DEV: ${GEMINI_API_KEY_DEV:-}
-      AI_MODEL: ${AI_MODEL:-gemini-flash-latest}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+      AI_MODEL: ${AI_MODEL:-qwen2.5-coder:7b}
       S3_BUCKET: ${S3_BUCKET:-workbench-dev}
       S3_ENDPOINT_URL: http://minio:9000
       S3_ACCESS_KEY: workbench
@@ -166,6 +159,26 @@ services:
     volumes:
       - ./apps/api:/app
     command: arq app.workers.worker.WorkerSettings
+
+  # --- self-hosted model (server fallback for the in-browser model) --------
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - '11434:11434'
+
+  # One-shot: pulls AI_MODEL into the ollama service, then exits. Re-running
+  # it is cheap once the model is cached in the volume.
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: ollama:11434
+    entrypoint: ['sh', '-c', 'sleep 3 && ollama pull ${AI_MODEL:-qwen2.5-coder:7b}']
+    restart: 'no'
 
   # --- frontend ------------------------------------------------------------
 
@@ -196,6 +209,7 @@ services:
       - '3000:3000'
 
 volumes:
+  ollama_data:
   db_data:
   minio_data:
   web_node_modules:

@@ -95,7 +95,7 @@ values in the profile are opt-in from the client.
 
 ```sh
 cd apps/api
-cp .env.example .env   # set GEMINI_API_KEY_DEV (AI, dev) and JWT_SECRET (auth)
+cp .env.example .env   # set LLM_BASE_URL (your model server) and JWT_SECRET (auth)
 
 # One-command local stack (Postgres + Redis + MinIO + api, runs migrations):
 docker compose up
@@ -145,7 +145,7 @@ uv run pytest -m perf -q -s          # timing budgets; excluded from the default
 ## Evals (live model, manual/nightly)
 
 ```sh
-GEMINI_API_KEY=... uv run pytest evals -m eval -v
+LLM_BASE_URL=http://localhost:11434/v1 uv run pytest evals -m eval -v
 ```
 
 Execution-based grading against DuckDB databases seeded from each case file:

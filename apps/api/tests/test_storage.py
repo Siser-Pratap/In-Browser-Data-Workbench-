@@ -50,7 +50,7 @@ class FakeS3:
 @pytest.fixture
 def app_settings() -> Settings:
     return Settings(
-        gemini_api_key="test-key",
+        llm_base_url="http://llm.test/v1",
         database_url=database_url(),
         db_auto_create=True,
         cookie_secure=False,

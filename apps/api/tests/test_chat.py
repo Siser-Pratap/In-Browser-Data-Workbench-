@@ -352,7 +352,7 @@ def test_sessions_are_scoped_to_user(settings):
 def test_chat_missing_api_key_returns_503():
     from app.core.config import Settings
 
-    settings = Settings(gemini_api_key="", _env_file=None)
+    settings = Settings(llm_base_url="", _env_file=None)
     client = make_client(settings, ScriptedModel([]))
     assert client.post("/api/v1/ai/chat", json={"tables": TABLES}).status_code == 503
 

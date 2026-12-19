@@ -55,10 +55,10 @@ services:
       JWT_SECRET: dev-only-change-me
       COOKIE_SECURE: "false"
       CORS_ORIGINS: http://localhost:3000
-      # Provide your key to enable the AI endpoints:
       ENVIRONMENT: development
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_API_KEY_DEV: ${GEMINI_API_KEY_DEV:-}
+      # The self-hosted model server (the `ollama` service in the root compose file).
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+      AI_MODEL: ${AI_MODEL:-qwen2.5-coder:7b}
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ENDPOINT_URL: http://minio:9000
       S3_ACCESS_KEY: workbench
@@ -84,8 +84,6 @@ services:
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: dev-only-change-me
       ENVIRONMENT: development
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_API_KEY_DEV: ${GEMINI_API_KEY_DEV:-}
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ENDPOINT_URL: http://minio:9000
       S3_ACCESS_KEY: workbench

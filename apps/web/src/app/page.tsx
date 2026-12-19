@@ -17,6 +17,7 @@ import { CommandPalette } from '@/components/palette/CommandPalette';
 import { useCommands } from '@/components/palette/useCommands';
 import {
   LazyAnalystPanel,
+  LazyAskPanel,
   LazyDashboardsView,
   LazySqlWorkbench,
 } from '@/components/workbench/lazy';
@@ -53,6 +54,8 @@ export default function WorkbenchPage() {
   const historyOpen = useUiStore((state) => state.historyOpen);
   const toggleHistory = useUiStore((state) => state.toggleHistory);
   const analystOpen = useUiStore((state) => state.analystOpen);
+  const askOpen = useUiStore((state) => state.askOpen);
+  const toggleAsk = useUiStore((state) => state.toggleAsk);
   const toggleAnalyst = useUiStore((state) => state.toggleAnalyst);
   const paletteOpen = useUiStore((state) => state.paletteOpen);
   const setPaletteOpen = useUiStore((state) => state.setPaletteOpen);
@@ -195,6 +198,12 @@ export default function WorkbenchPage() {
 
         {/* Rendered beside the workbench rather than over it: the agent's
             queries are worth reading against the data they came from. */}
+        {askOpen && (
+          <ErrorBoundary>
+            <LazyAskPanel onClose={toggleAsk} />
+          </ErrorBoundary>
+        )}
+
         {analystOpen && apiConfigured() && (
           <ErrorBoundary>
             <LazyAnalystPanel onClose={toggleAnalyst} />

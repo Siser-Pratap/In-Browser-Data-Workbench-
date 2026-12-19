@@ -119,14 +119,12 @@ def _isolate_ambient_env():
             os.environ[name] = value
 
 
-_AMBIENT = ("ENVIRONMENT", "GEMINI_API_KEY", "GEMINI_API_KEY_DEV", "AI_MODEL", "S3_BUCKET")
+_AMBIENT = ("ENVIRONMENT", "LLM_BASE_URL", "LLM_API_KEY", "AI_MODEL", "S3_BUCKET")
 
 
 @pytest.fixture
 def settings() -> Settings:
-    # Explicit about the environment as well as the key: which of the two keys
-    # is live is exactly what these tests must not leave to ambient config.
-    return Settings(environment="production", gemini_api_key="test-key", _env_file=None)
+    return Settings(environment="production", llm_base_url="http://llm.test/v1", _env_file=None)
 
 
 @pytest.fixture

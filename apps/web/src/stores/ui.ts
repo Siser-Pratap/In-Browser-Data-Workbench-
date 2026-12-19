@@ -13,6 +13,7 @@ interface UiState {
   sidebarOpen: boolean;
   historyOpen: boolean;
   analystOpen: boolean;
+  askOpen: boolean;
   view: View;
   paletteOpen: boolean;
   /** The first-run tour is shown once; this is what "once" means. */
@@ -23,6 +24,7 @@ interface UiState {
   toggleSidebar: () => void;
   toggleHistory: () => void;
   toggleAnalyst: () => void;
+  toggleAsk: () => void;
   setView: (view: View) => void;
   setPaletteOpen: (open: boolean) => void;
   dismissTour: () => void;
@@ -36,6 +38,7 @@ export const useUiStore = create<UiState>()(
       sidebarOpen: true,
       historyOpen: false,
       analystOpen: false,
+      askOpen: false,
       view: 'data',
       paletteOpen: false,
       tourSeen: false,
@@ -44,7 +47,10 @@ export const useUiStore = create<UiState>()(
       setTheme: (theme) => set({ theme }),
       toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
       toggleHistory: () => set((state) => ({ historyOpen: !state.historyOpen })),
-      toggleAnalyst: () => set((state) => ({ analystOpen: !state.analystOpen })),
+      toggleAnalyst: () =>
+        set((state) => ({ analystOpen: !state.analystOpen, askOpen: false })),
+      // One side panel at a time: both are 26rem wide.
+      toggleAsk: () => set((state) => ({ askOpen: !state.askOpen, analystOpen: false })),
       setView: (view) => set({ view }),
       setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
       dismissTour: () => set({ tourSeen: true }),
@@ -61,6 +67,7 @@ export const useUiStore = create<UiState>()(
         sidebarOpen: state.sidebarOpen,
         historyOpen: state.historyOpen,
         analystOpen: state.analystOpen,
+        askOpen: state.askOpen,
         view: state.view,
         tourSeen: state.tourSeen,
       }),

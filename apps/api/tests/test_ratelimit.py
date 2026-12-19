@@ -12,7 +12,7 @@ from .conftest import database_url
 @pytest.fixture
 def client():
     settings = Settings(
-        gemini_api_key="test-key",
+        llm_base_url="http://llm.test/v1",
         database_url=database_url(),
         db_auto_create=True,
         cookie_secure=False,
@@ -51,7 +51,7 @@ def test_the_default_limit_actually_applies_to_the_expensive_endpoints():
     """`rate_limit_default_per_minute` was dead config: every call site passed
     `auth=True`, so setting it had no effect anywhere."""
     settings = Settings(
-        gemini_api_key="",
+        llm_base_url="",
         database_url=database_url(),
         db_auto_create=True,
         jwt_secret="test-secret",
@@ -96,7 +96,7 @@ def test_token_guessing_endpoints_are_limited(client, path, payload):
 
 def test_refresh_is_limited_in_its_own_bucket():
     settings = Settings(
-        gemini_api_key="test-key",
+        llm_base_url="http://llm.test/v1",
         database_url=database_url(),
         db_auto_create=True,
         cookie_secure=False,

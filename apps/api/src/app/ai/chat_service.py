@@ -38,7 +38,7 @@ class ChatService:
         self.settings = settings
         self.budget = budget
         self.sessions = ChatSessionStore(ttl_seconds=settings.ai_chat_session_ttl_seconds)
-        self.client = llm.build_client(settings.active_gemini_api_key)
+        self.client = llm.build_client(settings.llm_base_url, settings.llm_api_key)
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -56,7 +56,7 @@ class ChatService:
 
         # A new message while tools are outstanding means the user stopped the
         # last turn. Close it by answering each pending call as cancelled, in the
-        # same user turn as the new message: Gemini expects every function call
+        # same user turn as the new message: the model expects every function call
         # to be answered before the conversation goes on.
         parts: list[dict] = []
         if session.awaiting_tools:
@@ -93,7 +93,7 @@ class ChatService:
             _tool_response_part(r, session.pending_calls[r.tool_use_id], cap) for r in results
         ]
         # Server-resolved failures (invalid SQL, never sent to the browser) and
-        # the browser's own results are one user turn: Gemini expects every
+        # the browser's own results are one user turn: the model expects every
         # function_call in the preceding model turn to be answered together.
         session.messages.append(
             {"role": llm.ROLE_USER, "parts": session.partial_results + client_parts}
@@ -212,7 +212,6 @@ class ChatService:
             config=llm.generation_config(
                 system_instruction=CHAT_SYSTEM_PROMPT,
                 max_output_tokens=self.settings.ai_chat_max_tokens,
-                effort=self.settings.ai_effort,
                 tools=None if force_wrap else CHAT_TOOLS,
                 force_no_tools=force_wrap,
             ),
@@ -248,7 +247,7 @@ class ChatService:
 
 
 def _tool_response_part(result: ClientToolResult, name: str, max_chars: int) -> dict:
-    """One browser result, as the function_response part Gemini expects.
+    """One browser result, as a function_response part.
 
     Truncation happens on the serialised text and is announced in-band: a
     silently cut result reads to the model as the complete answer, which is how

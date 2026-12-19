@@ -40,6 +40,29 @@ class SqlExplainRequest(BaseModel):
     dialect: Literal["duckdb"] = "duckdb"
 
 
+# -- Plain completion: the server fallback for the browser's own model ------
+
+
+class CompleteMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(max_length=40_000)
+
+
+class CompleteRequest(BaseModel):
+    messages: list[CompleteMessage] = Field(min_length=1, max_length=12)
+    max_tokens: int = Field(default=512, ge=1, le=2048)
+
+
+class CompleteResponse(BaseModel):
+    text: str
+    usage: dict[str, int]
+
+
+class AIStatus(BaseModel):
+    available: bool
+    model: str | None = None
+
+
 # -- Phase 2: profiling-driven endpoints --------------------------------------
 
 

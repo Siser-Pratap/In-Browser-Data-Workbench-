@@ -35,7 +35,7 @@ class ChatSession:
     # Set while paused: the calls the browser must return, as {id: tool name},
     # plus the server-resolved results (invalid SQL) to merge with the client's.
     #
-    # The name is kept, not just the id, because a Gemini `function_response`
+    # The name is kept, not just the id, because a `function_response`
     # must name the function it answers — unlike a bare id-keyed tool result.
     pending_calls: dict[str, str] = field(default_factory=dict)
     partial_results: list[dict] = field(default_factory=list)

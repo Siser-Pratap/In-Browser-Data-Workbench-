@@ -31,12 +31,14 @@ export const LazyChartBuilder = dynamic(
 );
 
 export const LazyTransformDialog = dynamic(
-  () => import('@/components/transform/TransformDialog').then((module) => module.TransformDialog),
+  () =>
+    import('@/components/transform/TransformDialog').then((module) => module.TransformDialog),
   { ssr: false },
 );
 
 export const LazyColumnOpsDialog = dynamic(
-  () => import('@/components/transform/ColumnOpsDialog').then((module) => module.ColumnOpsDialog),
+  () =>
+    import('@/components/transform/ColumnOpsDialog').then((module) => module.ColumnOpsDialog),
   { ssr: false },
 );
 
@@ -54,6 +56,13 @@ export const LazyAskAiDialog = dynamic(
 export const LazyAnalystPanel = dynamic(
   () => import('@/components/ai/AnalystPanel').then((module) => module.AnalystPanel),
   { ssr: false, loading: () => Skeleton('Loading the analyst…') },
+);
+
+// Ask-your-data pulls in the pipeline; WebLLM itself is a further dynamic
+// import inside it, fetched only when the in-browser model is first used.
+export const LazyAskPanel = dynamic(
+  () => import('@/components/ai/AskPanel').then((module) => module.AskPanel),
+  { ssr: false, loading: () => Skeleton('Loading…') },
 );
 
 function Skeleton(label: string) {

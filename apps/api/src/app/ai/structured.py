@@ -1,8 +1,8 @@
 """Turn Pydantic models into structured-output schemas.
 
-Used two ways, both of which take standard JSON Schema: Gemini's
-`response_json_schema` for the Phase 2 endpoints, and `parameters_json_schema`
-on a function declaration for the analyst's tools.
+Used two ways, both of which take standard JSON Schema: `response_format`
+(json_schema) for the Phase 2 endpoints, and a tool's `parameters` for the
+analyst's tools.
 
 Pydantic's output is close but benefits from two adjustments. Marking every
 property required makes the model emit explicit nulls rather than omitting
