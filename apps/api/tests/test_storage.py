@@ -242,19 +242,100 @@ def test_quota_is_enforced_at_upload_url_time(client, dataset, fake_s3):
     assert third.json()["code"] == "quota_exceeded"
 
 
-def test_reuploading_deletes_the_previous_object(client, dataset, fake_s3):
-    token, workspace_id, dataset_id = dataset
-    first_key = upload_url(client, token, workspace_id, dataset_id).json()["storage_key"]
-    fake_s3.put(first_key, byte_size=1024)
-    client.post(
+def complete(client, token, workspace_id, dataset_id, **body):
+    return client.post(
         f"/api/v1/workspaces/{workspace_id}/datasets/{dataset_id}/upload-complete",
-        json={},
+        json=body,
         headers=auth(token),
     )
 
-    second_key = upload_url(client, token, workspace_id, dataset_id).json()["storage_key"]
+
+def test_reuploading_replaces_the_previous_object_once_the_new_one_lands(
+    client, dataset, fake_s3
+):
+    token, workspace_id, dataset_id = dataset
+    first_key = upload_url(client, token, workspace_id, dataset_id).json()["storage_key"]
+    fake_s3.put(first_key, byte_size=1024)
+    complete(client, token, workspace_id, dataset_id)
+
+    second_key = upload_url(
+        client, token, workspace_id, dataset_id, filename="orders.parquet"
+    ).json()["storage_key"]
     assert second_key != first_key
+    # Nothing has arrived yet: the stored file stays, and still downloads.
+    assert first_key not in fake_s3.deleted
+    download = client.get(
+        f"/api/v1/workspaces/{workspace_id}/datasets/{dataset_id}/download-url",
+        headers=auth(token),
+    )
+    assert first_key in download.json()["download_url"]
+
+    fake_s3.put(second_key, byte_size=2048)
+    done = complete(client, token, workspace_id, dataset_id, filename="orders.parquet")
+    assert done.status_code == 200
+    assert done.json()["format"] == "parquet"
+    assert done.json()["source_filename"] == "orders.parquet"
     assert first_key in fake_s3.deleted
+    usage = client.get("/api/v1/users/me/usage", headers=auth(token)).json()
+    assert usage["used_bytes"] == 2048
+
+
+def test_a_file_over_the_limit_is_rejected_at_complete(client, dataset, fake_s3):
+    token, workspace_id, dataset_id = dataset
+    # Declared 10 bytes, sent 9,000 (the limit is 5,000).
+    key = upload_url(client, token, workspace_id, dataset_id, byte_size=10).json()["storage_key"]
+    fake_s3.put(key, byte_size=9_000)
+    resp = complete(client, token, workspace_id, dataset_id)
+    assert resp.status_code == 400
+    assert key in fake_s3.deleted
+    usage = client.get("/api/v1/users/me/usage", headers=auth(token)).json()
+    assert usage["used_bytes"] == 0
+
+
+def test_retrying_upload_complete_counts_the_file_once(client, dataset, fake_s3):
+    token, workspace_id, dataset_id = dataset
+    key = upload_url(client, token, workspace_id, dataset_id).json()["storage_key"]
+    fake_s3.put(key, byte_size=4_000)
+    assert complete(client, token, workspace_id, dataset_id).status_code == 200
+    again = complete(client, token, workspace_id, dataset_id)
+    assert again.status_code == 200
+    assert again.json()["byte_size"] == 4_000
+    usage = client.get("/api/v1/users/me/usage", headers=auth(token)).json()
+    assert usage["used_bytes"] == 4_000
+
+
+def test_a_snapshot_save_cannot_restate_an_uploaded_files_size(client, dataset, fake_s3):
+    token, workspace_id, dataset_id = dataset
+    key = upload_url(client, token, workspace_id, dataset_id).json()["storage_key"]
+    fake_s3.put(key, byte_size=4_000)
+    complete(client, token, workspace_id, dataset_id)
+
+    snapshot = {
+        **SNAPSHOT,
+        "datasets": [{**SNAPSHOT["datasets"][0], "byte_size": None}],
+    }
+    current = client.get(f"/api/v1/workspaces/{workspace_id}/snapshot", headers=auth(token))
+    saved = client.put(
+        f"/api/v1/workspaces/{workspace_id}/snapshot",
+        json=snapshot,
+        headers={**auth(token), "If-Match": current.headers["ETag"]},
+    )
+    assert saved.status_code == 200, saved.text
+    usage = client.get("/api/v1/users/me/usage", headers=auth(token)).json()
+    assert usage["used_bytes"] == 4_000
+
+
+def test_deleting_a_dataset_deletes_its_file(client, dataset, fake_s3):
+    token, workspace_id, dataset_id = dataset
+    key = upload_url(client, token, workspace_id, dataset_id).json()["storage_key"]
+    fake_s3.put(key, byte_size=1_000)
+    complete(client, token, workspace_id, dataset_id)
+
+    resp = client.delete(
+        f"/api/v1/workspaces/{workspace_id}/datasets/{dataset_id}", headers=auth(token)
+    )
+    assert resp.status_code == 204
+    assert key in fake_s3.deleted
 
 
 # -- authorization ------------------------------------------------------------

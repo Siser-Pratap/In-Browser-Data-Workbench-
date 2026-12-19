@@ -61,21 +61,23 @@ CurrentUser = Annotated[User, Depends(current_user)]
 
 
 async def optional_user_id(
+    request: Request,
     settings: SettingsDep,
     authorization: Annotated[str | None, Header()] = None,
-    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
 ) -> str:
     """Identity for local-first endpoints (the AI routes).
 
-    A valid access token wins; otherwise fall back to the `X-User-Id` header
-    (frontend-supplied bucket before sign-in), then a shared anonymous bucket.
+    A valid access token wins; otherwise the caller is bucketed by address.
+    Never a client-chosen id: a header the caller sets would let them take a
+    fresh AI budget at will, or spend (and read the chats of) someone else's.
     Never raises — these endpoints must work signed-out.
     """
     token = _bearer(authorization)
     claims = decode_access_token(token, settings.jwt_secret) if token else None
     if claims is not None:
         return claims["sub"]
-    return x_user_id or "anonymous"
+    host = request.client.host if request.client else "unknown"
+    return f"anonymous:{host}"
 
 
 OptionalUserId = Annotated[str, Depends(optional_user_id)]

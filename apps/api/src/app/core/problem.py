@@ -69,5 +69,6 @@ def _json(response: JSONResponse) -> dict:
 
 
 def _safe_errors(errors: list) -> list:
-    # Drop the non-serializable `ctx`/exception objects Pydantic can include.
-    return [{k: v for k, v in e.items() if k in ("type", "loc", "msg", "input")} for e in errors]
+    # Only where and why. `input` echoes what was sent (a rejected password, or
+    # a NaN that can't be rendered as JSON), and `ctx` can hold exception objects.
+    return [{k: v for k, v in e.items() if k in ("type", "loc", "msg")} for e in errors]

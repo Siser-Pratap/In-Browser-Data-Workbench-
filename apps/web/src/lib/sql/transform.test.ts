@@ -94,7 +94,7 @@ describe('compileFilter', () => {
       columns,
     );
     expect(sql).toBe(
-      `SELECT * FROM "users"\nWHERE "name" ILIKE '%ada%'\n  OR "name" ILIKE 'gr%'`,
+      `SELECT * FROM "users"\nWHERE "name" ILIKE '%ada%' ESCAPE '\\'\n  OR "name" ILIKE 'gr%' ESCAPE '\\'`,
     );
   });
 
@@ -108,7 +108,9 @@ describe('compileFilter', () => {
       },
       columns,
     );
-    expect(sql).toBe(`SELECT * FROM "users"\nWHERE "name" ILIKE '%50\\%\\_off%'`);
+    // DuckDB has no default LIKE escape, so the ESCAPE clause is what makes the
+    // backslashes mean "literal" rather than being matched themselves.
+    expect(sql).toBe(`SELECT * FROM "users"\nWHERE "name" ILIKE '%50\\%\\_off%' ESCAPE '\\'`);
   });
 
   it('escapes embedded quotes rather than breaking out of the literal', () => {

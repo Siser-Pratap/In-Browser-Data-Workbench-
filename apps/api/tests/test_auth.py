@@ -180,7 +180,7 @@ def test_logout_revokes_refresh(client):
 def test_forgot_password_is_uniform_for_unknown_email(client):
     resp = client.post("/api/v1/auth/password/forgot", json={"email": "nobody@example.com"})
     assert resp.status_code == 200
-    assert client.app.state.email_service.sent == []
+    assert len(client.app.state.email_service.sent) == 0
 
 
 def test_password_reset_flow(client):
@@ -243,6 +243,166 @@ def test_healthz_and_readyz(client):
     assert ready["checks"]["database"] == "ok"
 
 
+def test_readyz_is_503_when_the_database_is_down(client):
+    class Broken:
+        async def __aenter__(self):
+            raise ConnectionError("database is down")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    db = client.app.state.db
+    original = db.sessionmaker
+    db.sessionmaker = lambda: Broken()
+    try:
+        resp = client.get("/readyz")
+    finally:
+        db.sessionmaker = original
+    assert resp.status_code == 503
+    assert resp.json()["checks"]["database"] == "error"
+
+
+def test_metrics_need_the_scrape_token(app_settings):
+    app_settings.metrics_token = "scrape-me"
+    with TestClient(create_app(app_settings), raise_server_exceptions=False) as c:
+        assert c.get("/metrics").status_code == 401
+        assert c.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        ok = c.get("/metrics", headers={"Authorization": "Bearer scrape-me"})
+        assert ok.status_code == 200
+
+
+def test_metrics_are_off_in_production_without_a_token(client):
+    assert client.get("/metrics").status_code == 404
+
+
+def test_crashed_requests_are_counted_as_500s(app_settings):
+    app_settings.metrics_token = "scrape-me"
+    app = create_app(app_settings)
+
+    @app.get("/boom-for-test")
+    async def boom():
+        raise RuntimeError("boom")
+
+    with TestClient(app, raise_server_exceptions=False) as c:
+        assert c.get("/boom-for-test").status_code == 500
+        body = c.get("/metrics", headers={"Authorization": "Bearer scrape-me"}).text
+    assert 'route="/boom-for-test",status="500"' in body
+
+
 def test_request_id_header_present(client):
     resp = client.get("/healthz")
     assert resp.headers.get("X-Request-ID")
+
+
+# -- error bodies -------------------------------------------------------------
+
+
+def test_validation_errors_do_not_echo_the_password(client):
+    resp = client.post(
+        "/api/v1/auth/signup", json={"email": "user@example.com", "password": "zq7x"}
+    )
+    assert resp.status_code == 422
+    assert "zq7x" not in resp.text
+    assert all("input" not in error for error in resp.json()["errors"])
+
+
+def test_nan_in_a_request_is_a_422_not_a_500(client):
+    resp = client.post(
+        "/api/v1/auth/signup",
+        content=b'{"email": "user@example.com", "password": NaN}',
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code == 422
+
+
+# -- email delivery -----------------------------------------------------------
+
+
+def test_emails_are_delivered_over_smtp_when_configured(monkeypatch):
+    from app.services import email_service as module
+
+    delivered = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            self.host, self.port = host, port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def starttls(self):
+            delivered.append("starttls")
+
+        def login(self, user, password):
+            delivered.append(("login", user))
+
+        def send_message(self, message):
+            delivered.append(message)
+
+    monkeypatch.setattr(module.smtplib, "SMTP", FakeSMTP)
+    service = module.EmailService(
+        "https://app.test/",
+        smtp_host="smtp.test",
+        smtp_username="mailer",
+        smtp_password="pw",
+        smtp_from="Workbench <no-reply@app.test>",
+    )
+    service.send_password_reset("user@example.com", "tok123")
+
+    message = delivered[-1]
+    assert delivered[:2] == ["starttls", ("login", "mailer")]
+    assert message["To"] == "user@example.com"
+    assert "https://app.test/reset-password?token=tok123" in message.get_content()
+    # Delivered mail isn't also kept in memory.
+    assert len(service.sent) == 0
+
+
+def test_the_undelivered_outbox_is_bounded():
+    from app.services.email_service import EmailService
+
+    service = EmailService("https://app.test")
+    for i in range(100):
+        service.send_verification(f"u{i}@example.com", "t")
+    assert len(service.sent) == 20
+
+
+async def test_a_signup_race_on_one_email_is_a_409_not_a_500(client, sessionmaker):
+    """The existence check and the insert aren't atomic; the unique index is."""
+    from app.services.errors import EmailAlreadyRegistered
+
+    auth = client.app.state.auth_service
+    async with sessionmaker() as db:
+        await auth.signup(db, "race@example.com", "hunter2pass")
+    # The second request passed its existence check before the first one
+    # committed: simulate that by skipping the check.
+    auth._get_by_email = lambda db, email: _none()
+    async with sessionmaker() as db:
+        with pytest.raises(EmailAlreadyRegistered):
+            await auth.signup(db, "race@example.com", "hunter2pass")
+
+
+async def _none():
+    return None
+
+
+def test_logout_clears_the_cookie_with_its_domain(app_settings):
+    app_settings.cookie_domain = "app.test"
+    with TestClient(create_app(app_settings)) as c:
+        resp = c.post("/api/v1/auth/logout")
+    cleared = resp.headers["set-cookie"]
+    assert "workbench_refresh=" in cleared
+    assert "Domain=app.test" in cleared
+    assert "Max-Age=0" in cleared
+
+
+def test_workers_without_a_jwt_secret_share_one_key(monkeypatch, tmp_path):
+    from app import main
+
+    monkeypatch.setattr(main.tempfile, "gettempdir", lambda: str(tmp_path))
+    first = main._shared_fallback_secret()
+    second = main._shared_fallback_secret()
+    assert first == second
+    assert len(first) > 40

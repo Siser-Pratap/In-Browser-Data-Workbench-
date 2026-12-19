@@ -59,12 +59,29 @@ interface AnalystState {
   /** Streaming assistant text for the step in flight, shown as it arrives. */
   pendingText: string;
 
+  /**
+   * Open the session ahead of the first question, so its starter questions
+   * can be offered. Call only once the user has agreed to send table schemas.
+   */
+  prepare: () => Promise<void>;
   ask: (question: string) => Promise<void>;
   stop: () => void;
   reset: () => void;
 }
 
 let abort: AbortController | null = null;
+// The tables the open session was created with, so a session prepared before
+// a new file was loaded is replaced while it is still unused.
+let preparedFor: string | null = null;
+let preparing: Promise<void> | null = null;
+
+function tablesKey(): string {
+  return useCatalogStore
+    .getState()
+    .tables.map((table) => table.name)
+    .sort()
+    .join('\n');
+}
 
 export const useAnalystStore = create<AnalystState>()((set, get) => ({
   sessionId: null,
@@ -72,6 +89,29 @@ export const useAnalystStore = create<AnalystState>()((set, get) => ({
   transcript: [],
   status: 'idle',
   pendingText: '',
+
+  prepare: async () => {
+    const tables = useCatalogStore.getState().tables;
+    const key = tablesKey();
+    const { sessionId, transcript, status } = get();
+    if (tables.length === 0 || transcript.length > 0 || status !== 'idle') return;
+    if (sessionId && preparedFor === key) return;
+    if (preparing) return preparing;
+    preparing = (async () => {
+      try {
+        const created = await createChatSession(tables);
+        // A question asked meanwhile opened its own session; keep that one.
+        if (get().transcript.length > 0) return;
+        preparedFor = key;
+        set({ sessionId: created.session_id, starters: created.starter_prompts ?? [] });
+      } catch {
+        // Starters are a nicety: the first question opens a session anyway.
+      } finally {
+        preparing = null;
+      }
+    })();
+    return preparing;
+  },
 
   ask: async (question) => {
     const trimmed = question.trim();
@@ -87,11 +127,17 @@ export const useAnalystStore = create<AnalystState>()((set, get) => ({
     try {
       // One session per conversation, opened lazily so the panel can be shown
       // (and its starters offered) without spending anything.
+      if (preparing) await preparing;
       let sessionId = get().sessionId;
+      // A session prepared for other tables, and never used, is replaced.
+      if (sessionId && get().transcript.length <= 1 && preparedFor !== tablesKey()) {
+        sessionId = null;
+      }
       if (!sessionId) {
         const tables = useCatalogStore.getState().tables;
         const created = await createChatSession(tables);
         sessionId = created.session_id;
+        preparedFor = tablesKey();
         set({ sessionId, starters: created.starter_prompts ?? [] });
       }
 
@@ -115,6 +161,7 @@ export const useAnalystStore = create<AnalystState>()((set, get) => ({
   reset: () => {
     abort?.abort();
     abort = null;
+    preparedFor = null;
     set({ sessionId: null, starters: [], transcript: [], status: 'idle', pendingText: '' });
   },
 }));

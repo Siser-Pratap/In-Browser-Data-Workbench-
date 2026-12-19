@@ -7,7 +7,8 @@ import { toast } from 'sonner';
 import { formatFromFilename } from '@/lib/engine/types';
 import { cn } from '@/lib/utils/cn';
 
-const ACCEPT = '.csv,.tsv,.txt,.json,.ndjson,.parquet,.pq,.xlsx,.xls';
+/** The file types the importer reads; every file picker offers the same list. */
+export const ACCEPT = '.csv,.tsv,.txt,.json,.ndjson,.parquet,.pq,.xlsx,.xls';
 
 interface Props {
   onFiles: (files: File[]) => void;

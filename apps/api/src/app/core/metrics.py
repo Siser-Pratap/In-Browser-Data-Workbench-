@@ -59,13 +59,23 @@ LLM_TOKENS = Counter(
 class MetricsMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         start = time.perf_counter()
-        response = await call_next(request)
-        REQUEST_DURATION.labels(
-            method=request.method,
-            route=_route_of(request),
-            status=str(response.status_code),
-        ).observe(time.perf_counter() - start)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # An unhandled error becomes a 500 further out; count it as one, or
+            # the failures are exactly the requests the metrics never show.
+            _observe(request, 500, start)
+            raise
+        _observe(request, response.status_code, start)
         return response
+
+
+def _observe(request: Request, status: int, start: float) -> None:
+    REQUEST_DURATION.labels(
+        method=request.method,
+        route=_route_of(request),
+        status=str(status),
+    ).observe(time.perf_counter() - start)
 
 
 def _route_of(request: Request) -> str:

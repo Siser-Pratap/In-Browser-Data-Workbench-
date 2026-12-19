@@ -91,21 +91,18 @@ export function splitLine(line: string, delimiter: string): string[] {
 }
 
 /**
- * Treat row 1 as a header when it's all non-numeric and row 2 isn't.
+ * Treat row 1 as a header when every cell in it is non-empty text.
  *
- * A header of words above a body of numbers is the overwhelmingly common case;
- * anything more clever here would just disagree with DuckDB's own detection.
+ * This only sets the preview's checkbox; the import itself leaves the decision
+ * to DuckDB unless the user changes it. It matches DuckDB on the common cases,
+ * including a file with no numbers at all (`name,city / Asha,Pune`), which an
+ * earlier rule requiring a number in row 2 got wrong.
  */
 function looksLikeHeader(rows: string[][]): boolean {
-  const [first, second] = rows;
+  const [first] = rows;
   if (!first) return false;
   if (first.some((cell) => cell.trim() === '')) return false;
-
-  const allText = first.every((cell) => !isNumeric(cell));
-  if (!second) return allText;
-
-  const secondHasNumber = second.some((cell) => isNumeric(cell));
-  return allText && secondHasNumber;
+  return first.every((cell) => !isNumeric(cell));
 }
 
 function isNumeric(value: string): boolean {

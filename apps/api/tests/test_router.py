@@ -98,7 +98,9 @@ def test_missing_api_key_returns_503(sales_table):
 
 def test_budget_exhaustion_returns_429(settings):
     client = make_client(settings, "irrelevant")
-    client.app.state.ai_service.budget.record("anonymous", settings.ai_daily_token_budget)
+    client.app.state.ai_service.budget.record(
+        "anonymous:testclient", settings.ai_daily_token_budget
+    )
     response = client.post("/api/v1/ai/sql", json=BODY)
     assert response.status_code == 429
     assert "budget" in response.json()["detail"].lower()

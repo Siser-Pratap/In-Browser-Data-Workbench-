@@ -4,10 +4,12 @@ One ephemeral in-memory DuckDB per job — no shared state between users' querie
 so a job can't see another tenant's tables or leak a cached credential. The
 connection is configured before any user SQL touches it:
 
-- external access has to stay enabled for httpfs to read S3 at all, so the
-  narrowing is done by `sql_guard` (only the dataset views we bind are nameable)
-  and by locking the connection's configuration before user SQL runs. Both
-  layers must fail for a query to reach the filesystem or another bucket.
+- `sql_guard` makes only the dataset views we bind nameable, and keeps out
+  functions that read settings or run SQL strings;
+- independently, DuckDB's external access is switched off with only the bound
+  dataset URLs on `allowed_paths`, and the configuration is locked before user
+  SQL runs. Both layers must fail for a query to reach the filesystem or
+  another bucket.
 - memory and thread caps keep one job from starving the box;
 - the query runs under a hard timeout on a worker thread and the connection is
   interrupted (not just abandoned) when it expires.
@@ -133,9 +135,25 @@ def _bind(conn: Any, datasets: list[BoundDataset]) -> None:
         reader = _READERS.get(dataset.format.lower())
         if reader is None:
             raise ComputeError(f"Cannot query {dataset.format} files on the server")
-        if "'" in dataset.url or "'" in dataset.name:
+        if "'" in dataset.url or "\x00" in dataset.name:
             raise ComputeError("Invalid dataset reference")
-        conn.execute(f'CREATE VIEW "{dataset.name}" AS SELECT * FROM {reader}(\'{dataset.url}\')')
+        # Escape the name as an identifier (double any `"`). Only rejecting `'`
+        # let a name containing `"` break out of the quotes into the statement.
+        view = '"' + dataset.name.replace('"', '""') + '"'
+        conn.execute(f"CREATE VIEW {view} AS SELECT * FROM {reader}('{dataset.url}')")
+
+
+def _restrict_external_access(conn: Any, datasets: list[BoundDataset]) -> None:
+    """Allow reads of the bound datasets' files and nothing else.
+
+    The views read their files lazily, at query time, so those exact URLs go on
+    `allowed_paths`; every other file, URL or bucket is refused by DuckDB itself,
+    whatever SQL gets past the guard. Must run after httpfs is loaded (loading
+    is external access too) and before the configuration is locked.
+    """
+    paths = ", ".join("'" + dataset.url + "'" for dataset in datasets)
+    conn.execute(f"SET allowed_paths=[{paths}]")
+    conn.execute("SET enable_external_access=false")
 
 
 def _to_ipc(table: Any) -> bytes:
@@ -178,6 +196,7 @@ async def run_query(
         try:
             _configure(conn, settings)
             _bind(conn, datasets)
+            _restrict_external_access(conn, datasets)
             # Freeze the connection before user SQL runs: even if a statement
             # slipped past the guard, it can no longer re-point S3 credentials
             # or widen file access.
@@ -224,6 +243,13 @@ async def run_query(
         with contextlib.suppress(Exception):
             await asyncio.wait_for(task, timeout=_INTERRUPT_GRACE_SECONDS)
         raise QueryTimeout(f"Query exceeded the {settings.timeout_seconds}s limit") from exc
+    except asyncio.CancelledError:
+        # The caller gave up (the job was cancelled): stop DuckDB too, or the
+        # thread scans on for a result nobody will read.
+        conn = holder.get("conn")
+        if conn is not None:
+            conn.interrupt()
+        raise
     finally:
         # Don't block on a thread still unwinding an interrupted query.
         executor.shutdown(wait=False)

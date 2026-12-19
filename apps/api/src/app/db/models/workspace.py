@@ -87,6 +87,10 @@ class Dataset(UUIDMixin, TimestampMixin, Base):
     # "local_only" (default — metadata only) or "uploaded" (explicit opt-in).
     storage_mode: Mapped[str] = mapped_column(String(20), default="local_only", nullable=False)
     storage_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # An upload in progress: `upload-url` reserves it, `upload-complete` swaps
+    # it in for `storage_key`. Kept apart so an abandoned re-upload leaves the
+    # stored file in place.
+    pending_storage_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     checksum: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     workspace: Mapped[Workspace] = relationship(back_populates="datasets")

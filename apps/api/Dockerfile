@@ -68,7 +68,14 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status == 200 else 1)"
 
+# Which proxies may set X-Forwarded-For. Rate limits and the signed-out AI
+# budget key on the client address, so trusting the header from anyone lets a
+# caller claim a new address on every request. Set this to your load
+# balancer's address (or `*` only when the container is unreachable except
+# through a proxy that overwrites the header). uvicorn reads it from here.
+ENV FORWARDED_ALLOW_IPS=127.0.0.1
+
 # One uvicorn worker per container; scale by running more containers so the
 # platform, not the process, owns replica count and rollout. Override
 # WEB_CONCURRENCY to fan out within a container instead.
-CMD ["sh", "-c", "uvicorn app.main:app --app-dir src --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY:-1} --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "uvicorn app.main:app --app-dir src --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY:-1} --proxy-headers"]

@@ -36,6 +36,9 @@ export function DataGrid({ table, onStats }: Props) {
   // derived — `page.key !== key` — rather than being a flag someone has to
   // remember to clear, and a stale page can never be shown under a new sort.
   const [page, setPage] = useState<{ key: string; result: QueryResult } | null>(null);
+  // The request that failed, by key, so a failure stops the spinner for that
+  // page only; paging or sorting again tries afresh.
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
 
   const onStatsRef = useRef(onStats);
   useEffect(() => {
@@ -47,7 +50,8 @@ export function DataGrid({ table, onStats }: Props) {
   // the footer saying so. Blanking the grid on every Next click would make
   // paging feel far slower than the ~10 ms the query actually takes.
   const result = page?.result ?? null;
-  const loading = page?.key !== key;
+  const failed = failure?.key === key ? failure.message : null;
+  const loading = page?.key !== key && !failed;
 
   useEffect(() => {
     // Guarded against out-of-order responses: paging quickly can leave two
@@ -68,7 +72,11 @@ export function DataGrid({ table, onStats }: Props) {
         setPage({ key, result: fetched });
         onStatsRef.current?.({ visibleRows: fetched.rowCount, elapsedMs: fetched.elapsedMs });
       } catch (error) {
-        if (!cancelled) toast.error(error instanceof Error ? error.message : 'Query failed');
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : 'Query failed';
+        // Recorded under this key, so the grid stops waiting for it.
+        setFailure({ key, message });
+        toast.error(message);
       }
     })();
 
@@ -85,6 +93,17 @@ export function DataGrid({ table, onStats }: Props) {
           ? null // third click clears the sort
           : { column: column.name, descending: true }
         : { column: column.name, descending: false },
+    );
+  }
+
+  if (!result && failed) {
+    return (
+      <div
+        role="alert"
+        className="flex h-full items-center justify-center p-4 text-center text-sm text-[var(--color-danger)]"
+      >
+        Could not load the preview: {failed}
+      </div>
     );
   }
 

@@ -233,3 +233,32 @@ export function inferSpec(id: string, query: string, columns: ColumnSchema[]): C
     options,
   };
 }
+
+/**
+ * Point an existing chart at a re-run query.
+ *
+ * A tab's chart owns its SQL, so after the tab's query is edited and run again
+ * the chart must follow, or the grid and chart show different queries. The
+ * chart's type and options are kept; any encoding column the new result no
+ * longer has is cleared, so the pickers show "choose" instead of a blank value
+ * the chart can't use. If nothing usable is left, a fresh chart is inferred.
+ */
+export function retargetChart(spec: ChartSpec, query: string, columns: ColumnSchema[]): ChartSpec {
+  if (spec.query === query) return spec;
+  const names = new Set(columns.map((column) => column.name));
+  const keep = (name: string | null) => (name && names.has(name) ? name : null);
+  const encoding: ChartEncoding = {
+    ...spec.encoding,
+    x: keep(spec.encoding.x),
+    y: spec.encoding.y === '*' ? '*' : keep(spec.encoding.y),
+    series: keep(spec.encoding.series),
+    size: keep(spec.encoding.size),
+  };
+  const usable =
+    spec.type === 'table' ||
+    (spec.type === 'kpi' && encoding.y) ||
+    (spec.type === 'histogram' && encoding.x) ||
+    (encoding.x && encoding.y);
+  if (!usable) return { ...inferSpec(spec.id, query, columns), options: spec.options };
+  return { ...spec, query, encoding };
+}

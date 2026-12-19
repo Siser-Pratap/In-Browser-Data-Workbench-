@@ -111,12 +111,25 @@ export function WorkspaceSwitcher() {
         <NewWorkspaceDialog
           onClose={() => setCreating(false)}
           onCreate={async (name) => {
-            const workspace = await create(name);
+            let workspace;
+            try {
+              workspace = await create(name);
+            } catch (error) {
+              // The dialog stays open so the user can retry or cancel.
+              toast.error(`Could not create the workspace: ${message(error)}`);
+              return;
+            }
             setCreating(false);
             // Immediately push what's on screen, so a new workspace isn't an
             // empty shell until the user notices they must also press Save.
-            await save().catch(() => undefined);
-            toast.success(`Created ${workspace.name}`);
+            try {
+              await save();
+              toast.success(`Created ${workspace.name}`);
+            } catch (error) {
+              toast.error(
+                `Created ${workspace.name}, but saving your work to it failed: ${message(error)}. Press Save to try again.`,
+              );
+            }
           }}
         />
       )}

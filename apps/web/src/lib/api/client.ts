@@ -83,6 +83,20 @@ export function buildInit(options: RequestOptions): RequestInit {
 }
 
 /**
+ * Run `work` while holding a lock shared by every tab of this app.
+ *
+ * `refreshing` only joins refreshes within one page. Two tabs reloaded together
+ * would otherwise both send the same refresh cookie; the second use looks like
+ * a stolen token to the API, which then revokes the whole session. With the
+ * lock, the second tab waits and sends the cookie the first one just received.
+ */
+async function acrossTabs<T>(work: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return work();
+  return locks.request('workbench-auth-refresh', work);
+}
+
+/**
  * Exchange the refresh cookie for a new access token.
  *
  * Returns false rather than throwing when there's no valid session — "not
@@ -92,10 +106,9 @@ export async function refreshSession(): Promise<boolean> {
   if (!apiConfigured()) return false;
   refreshing ??= (async () => {
     try {
-      const response = await fetch(apiUrl('/auth/refresh'), {
-        method: 'POST',
-        credentials: 'include',
-      });
+      const response = await acrossTabs(() =>
+        fetch(apiUrl('/auth/refresh'), { method: 'POST', credentials: 'include' }),
+      );
       if (!response.ok) return false;
       const body = (await response.json()) as { access_token?: string };
       if (!body.access_token) return false;

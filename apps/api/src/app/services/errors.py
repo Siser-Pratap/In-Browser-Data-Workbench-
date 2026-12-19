@@ -32,3 +32,10 @@ class TokenReused(AuthError):
 class AccountInactive(AuthError):
     status_code = 403
     code = "account_inactive"
+
+
+class OAuthEmailUnverified(AuthError):
+    """The provider didn't vouch for the email, and an account already uses it."""
+
+    status_code = 403
+    code = "oauth_email_unverified"

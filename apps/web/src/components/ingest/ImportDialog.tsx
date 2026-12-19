@@ -42,6 +42,9 @@ export function ImportDialog({ file, existingTables, onCancel, onConfirm, import
   const [table, setTable] = useState(() => tableNameFromFilename(file.name));
   const [delimiter, setDelimiter] = useState<Delimiter>(',');
   const [hasHeader, setHasHeader] = useState(true);
+  // Only an explicit choice overrides DuckDB's own header detection, which is
+  // better than the preview's guess (it reads more of the file).
+  const [headerChosen, setHeaderChosen] = useState(false);
   const [preview, setPreview] = useState<string[][]>([]);
   const [sheets, setSheets] = useState<string[]>([]);
   const [sheet, setSheet] = useState('');
@@ -90,7 +93,7 @@ export function ImportDialog({ file, existingTables, onCancel, onConfirm, import
     const options: ImportOptions = { table: table.trim(), format: format as SupportedFormat };
     if (isCsv) {
       options.delimiter = delimiter;
-      options.hasHeader = hasHeader;
+      if (headerChosen) options.hasHeader = hasHeader;
     }
     if (isExcel && sheet) options.sheet = sheet;
     onConfirm(options);
@@ -173,7 +176,10 @@ export function ImportDialog({ file, existingTables, onCancel, onConfirm, import
                 <input
                   type="checkbox"
                   checked={hasHeader}
-                  onChange={(event) => setHasHeader(event.target.checked)}
+                  onChange={(event) => {
+                    setHasHeader(event.target.checked);
+                    setHeaderChosen(true);
+                  }}
                 />
                 First row is a header
               </label>

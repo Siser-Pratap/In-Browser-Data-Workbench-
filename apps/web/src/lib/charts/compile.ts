@@ -86,14 +86,22 @@ export function compileChart(spec: ChartSpec, filters: DashboardFilter[] = []): 
   // Time reads left-to-right; everything else is a ranking, so the biggest bar
   // goes first. Ordering by the measure is also what makes the LIMIT a
   // meaningful "top N" rather than an arbitrary slice.
-  const order = isTemporalOrder(spec) ? `ORDER BY "x"` : `ORDER BY "y" DESC`;
-
-  return (
-    `${source}\nSELECT ${selects.join(',\n       ')}\n` +
+  const temporal = isTemporalOrder(spec);
+  const order = temporal ? `ORDER BY "x"` : `ORDER BY "y" DESC`;
+  const body =
+    `SELECT ${selects.join(',\n       ')}\n` +
     `FROM source${where}\n` +
-    (encoding.aggregate === 'none' ? '' : `GROUP BY ${groupBy.join(', ')}\n`) +
-    `${order}\nLIMIT ${limitOf(options.limit)}`
-  );
+    (encoding.aggregate === 'none' ? '' : `GROUP BY ${groupBy.join(', ')}\n`);
+
+  if (temporal) {
+    // Over the limit, keep the latest points, not the earliest: the recent end
+    // of a time series is the part people look at. Then put them back in order.
+    return (
+      `${source}\nSELECT * FROM (\n${body}ORDER BY "x" DESC\nLIMIT ${limitOf(options.limit)}\n)\n` +
+      `ORDER BY "x"`
+    );
+  }
+  return `${source}\n${body}${order}\nLIMIT ${limitOf(options.limit)}`;
 }
 
 /**
@@ -145,9 +153,14 @@ function renderFilters(filters: DashboardFilter[]): string {
   const predicates = filters.map((filter) => {
     const column = quoteIdent(filter.column);
     if (filter.kind === 'equals') return `${column} = ${quoteLiteral(filter.value)}`;
+    // "To" is a whole day: a plain date means up to the end of that day, not
+    // its first instant, so 30–31 January includes all of the 31st.
+    const upper = /^\d{4}-\d{2}-\d{2}$/.test(filter.to.trim())
+      ? `< ${quoteLiteral(filter.to)}::TIMESTAMP + INTERVAL 1 DAY`
+      : `<= ${quoteLiteral(filter.to)}::TIMESTAMP`;
     return (
-      `${column} BETWEEN ${quoteLiteral(filter.from)}::TIMESTAMP ` +
-      `AND ${quoteLiteral(filter.to)}::TIMESTAMP`
+      `${column} >= ${quoteLiteral(filter.from)}::TIMESTAMP ` +
+      `AND ${column} ${upper}`
     );
   });
   return `\nWHERE ${predicates.join('\n  AND ')}`;

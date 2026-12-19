@@ -360,7 +360,7 @@ def test_share_link_reads_without_auth_and_revocation_is_immediate(client):
     )
     assert share.status_code == 200
     share_token = share.json()["share_token"]
-    assert share.json()["share_url"].endswith(f"/shared/{share_token}")
+    assert share.json()["share_url"].endswith(f"/w/{share_token}")
 
     # No Authorization header at all.
     public = client.get(f"/api/v1/shared/{share_token}")
@@ -387,6 +387,25 @@ def test_rotating_the_share_token_invalidates_the_old_link(client):
     assert first != second
     assert client.get(f"/api/v1/shared/{first}").status_code == 404
     assert client.get(f"/api/v1/shared/{second}").status_code == 200
+
+
+def test_owner_can_read_the_current_share_link_without_rotating_it(client):
+    token = register(client)
+    workspace = create_workspace(client, token)
+    url = f"/api/v1/workspaces/{workspace['id']}/share"
+    assert client.get(url, headers=auth(token)).status_code == 404
+
+    created = client.post(url, json={"include_data": True}, headers=auth(token)).json()
+    current = client.get(url, headers=auth(token))
+    assert current.status_code == 200
+    assert current.json() == created
+    assert client.get(f"/api/v1/shared/{created['share_token']}").status_code == 200
+
+    stranger = register(client, email="other@example.com")
+    assert client.get(url, headers=auth(stranger)).status_code == 404
+
+    client.delete(url, headers=auth(token))
+    assert client.get(url, headers=auth(token)).status_code == 404
 
 
 def test_share_link_grants_read_but_never_write(client):
@@ -446,6 +465,18 @@ def test_fork_creates_an_owned_copy(client):
     assert client.get(
         f"/api/v1/workspaces/{workspace['id']}", headers=auth(owner)
     ).json()["name"] == "Sales analysis"
+
+
+def test_forking_a_workspace_with_a_maximum_length_name_fits_the_column(client):
+    owner = register(client, "owner@example.com")
+    workspace = create_workspace(client, owner, name="x" * 200)
+    share_token = client.post(
+        f"/api/v1/workspaces/{workspace['id']}/share", json={}, headers=auth(owner)
+    ).json()["share_token"]
+    forked = client.post(f"/api/v1/shared/{share_token}/fork", headers=auth(owner))
+    assert forked.status_code == 201, forked.text
+    assert len(forked.json()["name"]) == 200
+    assert forked.json()["name"].endswith(" (copy)")
 
 
 def test_anonymous_visitor_cannot_fork(client):

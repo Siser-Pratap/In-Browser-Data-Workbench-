@@ -15,11 +15,12 @@ Event stream (each dict → one SSE event):
 """
 
 import json
+import logging
 from collections.abc import AsyncIterator
 
 from ..core.config import Settings
 from . import llm
-from .budget import TokenBudget
+from .budget import BudgetExceededError, TokenBudget
 from .chat_prompts import CHAT_SYSTEM_PROMPT, starter_prompts
 from .chat_session import (
     ChatSession,
@@ -28,6 +29,8 @@ from .chat_session import (
 )
 from .chat_tools import CHAT_TOOLS, validate_tool_use
 from .schemas import ChatCreateRequest, ClientToolResult
+
+logger = logging.getLogger(__name__)
 
 
 class ChatService:
@@ -47,16 +50,28 @@ class ChatService:
         self, session_id: str, content: str, user_id: str
     ) -> AsyncIterator[dict]:
         session = self.sessions.get(session_id, user_id)
-        if session.awaiting_tools:
-            yield _error("awaiting_tools", "This turn is waiting for tool results.")
-            return
         if session.turns >= self.settings.ai_chat_max_turns:
             yield _error("turn_limit", "This conversation has reached its message limit.")
             return
 
+        # A new message while tools are outstanding means the user stopped the
+        # last turn. Close it by answering each pending call as cancelled, in the
+        # same user turn as the new message: Gemini expects every function call
+        # to be answered before the conversation goes on.
+        parts: list[dict] = []
+        if session.awaiting_tools:
+            parts = session.partial_results + [
+                _error_result(call_id, name, "Cancelled: the user stopped this turn.")
+                for call_id, name in session.pending_calls.items()
+            ]
+            session.pending_calls = {}
+            session.partial_results = []
+
         session.turns += 1
         session.tool_calls_this_turn = 0
-        session.messages.append(llm.user_text(content))
+        message = llm.user_text(content)
+        message["parts"] = parts + message["parts"]
+        session.messages.append(message)
         async for event in self._run_loop(session, user_id):
             yield event
 
@@ -150,6 +165,15 @@ class ChatService:
                 return
         except llm.APIError as e:
             yield _api_error(e)
+        except BudgetExceededError as e:
+            # The budget is checked before each model call, so it can run out
+            # partway through a turn; the client still needs to be told why.
+            yield _error("budget_exceeded", str(e))
+        except Exception:
+            # Whatever else breaks, end the stream with an error the client
+            # shows, rather than a dropped connection it can only guess at.
+            logger.exception("chat turn failed")
+            yield _error("internal_error", "The analyst failed. Please try again.")
 
     def _triage(
         self, tool_uses: list[dict], session: ChatSession

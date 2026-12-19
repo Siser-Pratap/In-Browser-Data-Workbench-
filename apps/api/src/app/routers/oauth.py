@@ -30,20 +30,29 @@ def _get_oauth(request: Request) -> OAuth:
     return oauth
 
 
-async def _fetch_identity(provider: str, client, token) -> tuple[str, str | None]:
-    """Return (provider_account_id, email) for the signed-in user."""
+async def _fetch_identity(provider: str, client, token) -> tuple[str, str | None, bool]:
+    """Return (provider_account_id, email, email_verified) for the signed-in user.
+
+    Whether the provider verified the email decides if the identity may be
+    linked to an existing account with that address (see `link_or_create`).
+    """
     if provider == "google":
         info = token.get("userinfo") or await client.userinfo(token=token)
-        return str(info["sub"]), info.get("email")
-    # GitHub: the user endpoint may omit a private email; fall back to /user/emails.
+        verified = info.get("email_verified") in (True, "true", "True")
+        return str(info["sub"]), info.get("email"), verified
+    # GitHub: the profile's public email isn't necessarily verified, and may be
+    # missing; /user/emails says which addresses are.
     resp = await client.get("user", token=token)
     profile = resp.json()
+    emails = (await client.get("user/emails", token=token)).json()
+    verified = {e.get("email", "").lower() for e in emails if e.get("verified")}
     email = profile.get("email")
-    if not email:
-        emails = (await client.get("user/emails", token=token)).json()
-        primary = next((e for e in emails if e.get("primary") and e.get("verified")), None)
-        email = primary["email"] if primary else None
-    return str(profile["id"]), email
+    if email and email.lower() in verified:
+        return str(profile["id"]), email, True
+    primary = next((e for e in emails if e.get("primary") and e.get("verified")), None)
+    if primary:
+        return str(profile["id"]), primary["email"], True
+    return str(profile["id"]), email, False
 
 
 @router.get("/{provider}", operation_id="oauthAuthorize")
@@ -64,11 +73,13 @@ async def oauth_callback(provider: str, request: Request, db: DbSession, setting
         raise HTTPException(status_code=404, detail=f"Unknown provider: {provider}")
 
     token = await client.authorize_access_token(request)
-    account_id, email = await _fetch_identity(provider, client, token)
+    account_id, email, email_verified = await _fetch_identity(provider, client, token)
 
     service: OAuthService = request.app.state.oauth_service
     auth = request.app.state.auth_service
-    user = await service.link_or_create(db, provider, account_id, email)
+    user = await service.link_or_create(
+        db, provider, account_id, email, email_verified=email_verified
+    )
     tokens = await auth.issue_tokens(db, user)
 
     # Hand off to the frontend; the refresh token rides in an httpOnly cookie.

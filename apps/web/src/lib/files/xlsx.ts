@@ -50,11 +50,29 @@ export async function readSheetRows(
   return rows.map(normalizeRow);
 }
 
-/** Dates become ISO strings so DuckDB infers a timestamp rather than an object. */
+/**
+ * Dates become `YYYY-MM-DD HH:MM:SS` text so DuckDB infers a timestamp.
+ *
+ * SheetJS builds a cell's Date at that wall-clock time in the browser's time
+ * zone, so the *local* parts are what the cell shows. `toISOString()` would
+ * convert to UTC and, east of Greenwich, turn 1 January into 31 December.
+ */
 function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
-    out[key] = value instanceof Date ? value.toISOString() : value;
+    out[key] = value instanceof Date ? localDateTime(value) : value;
   }
   return out;
+}
+
+export function localDateTime(date: Date): string {
+  if (Number.isNaN(date.getTime())) return '';
+  // Round to the second: SheetJS dates can carry sub-second noise from the
+  // serial-number conversion (and old time-zone offsets have odd seconds).
+  const rounded = new Date(Math.round(date.getTime() / 1000) * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${rounded.getFullYear()}-${pad(rounded.getMonth() + 1)}-${pad(rounded.getDate())} ` +
+    `${pad(rounded.getHours())}:${pad(rounded.getMinutes())}:${pad(rounded.getSeconds())}`
+  );
 }

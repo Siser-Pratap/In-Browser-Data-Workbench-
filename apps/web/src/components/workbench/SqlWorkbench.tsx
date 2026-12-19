@@ -8,7 +8,9 @@ import { SqlEditor } from '@/components/editor/SqlEditor';
 import { ResultsPanel } from '@/components/results/ResultsPanel';
 import { Button } from '@/components/ui/Button';
 import { SplitPane } from '@/components/ui/SplitPane';
+import { activeSelection } from '@/lib/editor/bridge';
 import { formatSql } from '@/lib/sql/format';
+import { mapPosition, replaceFragment } from '@/lib/sql/fragment';
 import { useTabsStore } from '@/stores/tabs';
 
 /**
@@ -41,6 +43,24 @@ export function SqlWorkbench() {
 
   if (!active) return null;
 
+  // A run of a selection reports errors relative to that selection; place the
+  // underline on the buffer, or drop it if the selection can't be found.
+  const ranSql = activeRuntime?.ranSql ?? null;
+  const runError = activeRuntime?.error ?? null;
+  const editorError =
+    runError?.position && ranSql
+      ? { ...runError, position: mapPosition(active.sql, ranSql, runError.position) }
+      : runError;
+
+  // "Put back" and an accepted AI fix replace only what ran. If that text has
+  // since been edited away, the SQL opens in a new tab rather than overwriting
+  // the user's buffer.
+  const putBack = (sql: string) => {
+    const next = ranSql ? replaceFragment(active.sql, ranSql, sql) : sql;
+    if (next === null) openTab({ sql });
+    else setSql(active.id, next);
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <QueryTabs />
@@ -54,7 +74,8 @@ export function SqlWorkbench() {
               sql={active.sql}
               running={activeRuntime?.status === 'running'}
               stopping={activeRuntime?.stopping === true}
-              onRun={() => void runTab(active.id)}
+              // Same as the keyboard shortcut: the selection when there is one.
+              onRun={() => void runTab(active.id, activeSelection())}
               onCancel={() => void cancelTab(active.id)}
               onForceStop={() => void forceStop()}
               onFormat={() => setSql(active.id, formatSql(active.sql))}
@@ -64,7 +85,7 @@ export function SqlWorkbench() {
               <SqlEditor
                 key={active.id}
                 value={active.sql}
-                error={activeRuntime?.error ?? null}
+                error={editorError}
                 onChange={(value) => setSql(active.id, value)}
                 onRun={(selection) => void runTab(active.id, selection)}
                 onFormat={() => setSql(active.id, formatSql(active.sql))}
@@ -84,7 +105,7 @@ export function SqlWorkbench() {
               }
             }
             tabName={active.name}
-            onOpenInEditor={(sql) => setSql(active.id, sql)}
+            onOpenInEditor={putBack}
             chart={active.chart ?? null}
             onChartChange={(chart) => setChart(active.id, chart)}
           />

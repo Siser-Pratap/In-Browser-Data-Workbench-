@@ -10,11 +10,18 @@ a miss is a breach. The rules are correspondingly paranoid:
   `PRAGMA`/`SET`, `EXPORT`, `CALL`;
 - no filesystem or network reachable from a table function: every source must
   be one of the dataset names we bound into the session, so `read_csv('/etc/…')`,
-  `read_parquet('s3://someone-elses-bucket/…')` and `url` reads all fail.
+  `read_parquet('s3://someone-elses-bucket/…')` and `url` reads all fail;
+- a CTE name only covers table references *in its scope*, so a nested
+  `WITH "/etc/passwd" AS (…)` can't make an outer `FROM "/etc/passwd"` look
+  like a CTE;
+- function calls are allowlisted: anything sqlglot doesn't model as a known
+  SQL function must be on `_SAFE_ANONYMOUS_FUNCTIONS`, which keeps out
+  `current_setting`, `getenv`, `which_secret`, `query` and friends.
 
-Defense in depth: `engine.py` additionally runs DuckDB with `enable_external_access`
-off except for the specific S3 prefixes it binds, so a parser bypass still hits a
-closed door.
+Defense in depth: `engine.py` additionally runs DuckDB with
+`enable_external_access` off, allowing only the files it binds, and holds the
+S3 keys in a secret rather than readable settings, so a parser bypass still
+hits a closed door.
 """
 
 from __future__ import annotations
@@ -47,7 +54,69 @@ _FILE_FUNCTIONS = {
 }
 
 # Set-returning functions that are pure computation and safe to allow.
-_SAFE_TABLE_FUNCTIONS = {"range", "generate_series", "unnest"}
+SAFE_TABLE_FUNCTIONS = {"range", "generate_series", "unnest"}
+
+# DuckDB functions sqlglot has no dedicated node for (they parse as
+# `Anonymous`), that are pure computation over their arguments. Functions
+# sqlglot *does* model (lower, round, date_trunc, regexp_replace, …) are
+# ordinary SQL and allowed. Anything else is rejected, because the anonymous
+# bucket is exactly where DuckDB's introspection and side doors live:
+# `current_setting` (reads configured credentials), `getenv`, `which_secret`,
+# `query`/`query_table` (run a SQL string the guard never saw), `read_text`.
+_SAFE_ANONYMOUS_FUNCTIONS = {
+    # dates and times
+    "date_part", "datepart", "date_sub", "now", "get_current_time",
+    "current_localtimestamp", "epoch_us", "epoch_ns", "make_timestamp",
+    "make_time", "last_day", "dayofmonth", "dayofyear", "weekday", "weekofyear",
+    "yearweek", "isodow", "isoyear", "millisecond", "microsecond", "minute",
+    "second", "era", "century", "decade", "millennium", "to_days", "to_hours",
+    "to_minutes", "to_seconds", "to_months", "to_years", "to_weeks",
+    "to_milliseconds", "to_microseconds", "age", "timezone",
+    # numbers
+    "bit_count", "cbrt", "degrees", "radians", "even", "factorial", "gamma",
+    "lgamma", "gcd", "lcm", "isfinite", "isinf", "isnan", "nextafter", "signbit",
+    "sign", "xor", "fdiv", "fmod", "round_even", "roundbankers", "log2",
+    "pi", "cot", "atan2",
+    # strings
+    "printf", "ascii", "chr", "instr", "position", "lpad", "rpad", "ltrim",
+    "rtrim", "repeat", "reverse", "strlen", "ord", "unicode", "suffix",
+    "prefix", "ends_with", "like_escape", "ilike_escape", "not_like_escape",
+    "regexp_split_to_array", "regexp_full_match", "regexp_escape",
+    "string_split_regex", "str_split", "string_to_array", "array_to_string",
+    "list_to_string", "split", "translate", "nfc_normalize", "strip_accents",
+    "bar", "format_bytes", "formatreadabledecimalsize", "formatreadablesize",
+    "hamming", "mismatches", "jaccard", "damerau_levenshtein",
+    "jaro_similarity", "editdist3", "url_encode", "url_decode", "to_base64",
+    "from_base64", "base64", "hex", "unhex", "bin", "unbin", "sha1", "sha256",
+    "md5_number", "hash", "concat",
+    # lists, maps and structs
+    "list_sum", "list_avg", "list_min", "list_max", "list_count", "list_aggregate",
+    "list_aggr", "array_aggregate", "list_sort", "list_reverse_sort",
+    "array_sort", "list_distinct", "array_distinct", "list_unique",
+    "list_filter", "array_filter", "list_reduce", "array_reduce", "list_apply",
+    "array_apply", "list_slice", "array_slice", "list_extract", "list_element",
+    "array_extract", "list_position", "list_indexof", "array_position",
+    "list_has", "array_has", "list_has_any", "list_has_all", "list_concat",
+    "list_cat", "array_concat", "array_cat", "list_append", "array_append",
+    "list_prepend", "array_prepend", "flatten", "list_zip", "list_resize",
+    "list_select", "list_where", "list_grade_up", "len", "cardinality",
+    "map", "map_values", "map_entries", "map_extract", "map_from_entries",
+    "element_at", "struct_insert", "row", "generate_subscripts",
+    # aggregates
+    "histogram", "quantile", "quantile_disc", "approx_quantile", "mad",
+    "kurtosis", "skewness", "entropy", "product", "fsum", "sumkahan",
+    "kahan_sum", "favg", "bit_and", "bit_or", "bit_xor", "bool_or",
+    "bitstring_agg", "arg_min_null", "arg_max_null", "argmin", "argmax",
+    "max_by", "min_by", "regr_slope", "regr_intercept", "regr_r2",
+    "regr_count", "regr_avgx", "regr_avgy", "covar_pop", "covar_samp",
+    "var_pop", "var_samp", "stddev_pop", "stddev_samp", "count_if", "countif",
+    "group_concat", "listagg",
+    # window helpers
+    "percent_rank", "cume_dist", "nth_value", "first_value", "last_value",
+    # misc pure functions
+    "pg_typeof", "setseed", "greatest_common_divisor", "least_common_multiple",
+    "if", "iff", "ifnull", "nvl", "error", "range", "generate_series",
+}
 
 
 @dataclass
@@ -85,7 +154,11 @@ def check(sql: str, allowed_tables: list[str]) -> GuardResult:
             return GuardResult(False, f"Statement contains a non-read operation: {_kind(node)}")
 
     allowed = {t.lower() for t in allowed_tables}
-    cte_names = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
+
+    for func in statement.find_all(exp.Func):
+        problem = _function_problem(func)
+        if problem:
+            return GuardResult(False, problem)
 
     # Allowlist, not blocklist. Every FROM source must be a plain identifier we
     # bound into the session. A table function (`read_csv(...)`, `read_parquet(
@@ -95,13 +168,17 @@ def check(sql: str, allowed_tables: list[str]) -> GuardResult:
         source = table.this
 
         if isinstance(source, exp.Identifier):
+            # `main.orders`, `other_db.t`: only the bare names we bound are
+            # sources, so any qualifier is either redundant or an escape route.
+            if table.args.get("db") or table.args.get("catalog"):
+                return GuardResult(False, f"Qualified table names are not allowed: {table.sql()}")
             name = table.name.lower()
-            if name in cte_names or name in allowed:
+            if name in visible_ctes(table) or name in allowed:
                 continue
             return GuardResult(False, f"Unknown or unavailable table: {table.name}")
 
-        func = _function_name(source)
-        if func in _SAFE_TABLE_FUNCTIONS:
+        func = function_name(source)
+        if func in SAFE_TABLE_FUNCTIONS:
             continue
         if func in _FILE_FUNCTIONS:
             return GuardResult(
@@ -116,7 +193,58 @@ def check(sql: str, allowed_tables: list[str]) -> GuardResult:
     return GuardResult(True)
 
 
-def _function_name(node: exp.Expression | None) -> str:
+def visible_ctes(table: exp.Table) -> set[str]:
+    """CTE names that a table reference can actually resolve to.
+
+    Collecting every CTE in the statement is wrong: a CTE defined inside a
+    nested subquery doesn't exist for the outer query, so DuckDB resolves an
+    outer reference with that name to something else — a quoted file path, for
+    instance. Walk outwards instead and collect only the WITH clauses whose
+    scope contains the reference: all of a WITH's CTEs are visible from its
+    query's body, but from inside CTE *i* only the ones before it (and *i*
+    itself when the WITH is recursive).
+    """
+    visible: set[str] = set()
+    previous: exp.Expression = table
+    child: exp.Expression = table
+    node = table.parent
+    while node is not None:
+        with_ = node.args.get("with_") or node.args.get("with")
+        if isinstance(with_, exp.With):
+            ctes = list(with_.expressions)
+            if child is with_:
+                # We came up through one of this WITH's own CTE bodies; `child`
+                # is the With node, so find which CTE we were in.
+                inner = previous
+                index = next((i for i, cte in enumerate(ctes) if cte is inner), len(ctes))
+                stop = index + 1 if with_.args.get("recursive") else index
+                visible.update(cte.alias_or_name.lower() for cte in ctes[:stop])
+            else:
+                visible.update(cte.alias_or_name.lower() for cte in ctes)
+        previous = child
+        child = node
+        node = node.parent
+    return visible
+
+
+def _function_problem(func: exp.Func) -> str | None:
+    """Why a function call can't run on the server, or None if it can."""
+    if isinstance(func, exp.Anonymous):
+        name = func.this.lower() if isinstance(func.this, str) else ""
+        if name in _SAFE_ANONYMOUS_FUNCTIONS:
+            return None
+        if name in _FILE_FUNCTIONS:
+            return f"{name}() cannot be used on the server; query the dataset by name instead"
+        return f"{name or 'This function'}() is not available on the server"
+    # Dedicated read nodes sqlglot models (read_csv, read_parquet) are file
+    # access wherever they appear.
+    if _CLASS_TO_FUNCTION.get(type(func).__name__) in _FILE_FUNCTIONS:
+        name = _CLASS_TO_FUNCTION[type(func).__name__]
+        return f"{name}() cannot be used on the server; query the dataset by name instead"
+    return None
+
+
+def function_name(node: exp.Expression | None) -> str:
     """The callable name behind a table source, lowercased.
 
     sqlglot gives some table functions dedicated node classes (`ReadCSV`,

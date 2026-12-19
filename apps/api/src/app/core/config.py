@@ -58,9 +58,20 @@ class Settings(BaseSettings):
     # Set a strong value in production; a random one is generated if unset so
     # dev never runs on a hardcoded key, but tokens won't survive a restart.
     jwt_secret: str = ""
+    # Bearer token a Prometheus scraper sends to read `/metrics`. When unset the
+    # endpoint is open in development and turned off everywhere else.
+    metrics_token: str = ""
     access_token_ttl_seconds: int = 15 * 60
     refresh_token_ttl_seconds: int = 30 * 24 * 60 * 60
     email_verification_ttl_seconds: int = 24 * 60 * 60
+    # Outbound mail. Without SMTP_HOST, verification and reset emails can't be
+    # delivered (in development their links are logged instead).
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
     password_reset_ttl_seconds: int = 60 * 60
 
     refresh_cookie_name: str = "workbench_refresh"
@@ -105,7 +116,6 @@ class Settings(BaseSettings):
     # -- Platform ------------------------------------------------------------
     cors_origins: str = "http://localhost:3000"
     frontend_base_url: str = "http://localhost:3000"
-    cors_origins: str = "http://localhost:3000"
 
     @property
     def cors_origin_list(self) -> list[str]:

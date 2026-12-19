@@ -22,6 +22,12 @@ export interface PersistedDataset {
   options: ImportOptions;
   /** Filename inside the OPFS datasets directory. */
   blobName: string;
+  /**
+   * Changes made to the table after import (renames, column edits), as SQL to
+   * replay in order on restore. `options.table` stays the name the file is
+   * imported under; `info.table` is the current name.
+   */
+  edits?: string[];
 }
 
 export function isOpfsSupported(): boolean {
@@ -129,6 +135,13 @@ export async function clearAll(): Promise<void> {
   }
 }
 
+/**
+ * A fresh file name for one import of `table`.
+ *
+ * Unique per import so a re-import never writes over the stored copy: if the
+ * new file fails to import, the old one is still there for the next reload.
+ */
 export function blobNameFor(table: string, format: string): string {
-  return `${table}.${format}`;
+  const unique = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `${table}.${unique}.${format}`;
 }

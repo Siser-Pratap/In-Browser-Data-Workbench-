@@ -3,7 +3,8 @@
 Three gates, all mechanical:
 1. It parses as exactly one DuckDB statement.
 2. The statement is read-only (SELECT / set operations, optionally CTE-wrapped).
-3. Every referenced table exists in the schema context the client sent.
+3. Every referenced table exists in the schema context the client sent, and
+   no source is a table function that reads files or URLs.
 
 Execution always happens client-side in the browser, so this is a quality
 filter more than a security boundary — but it catches most bad generations
@@ -14,6 +15,8 @@ from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
+
+from ..compute.sql_guard import SAFE_TABLE_FUNCTIONS, function_name, visible_ctes
 
 _READ_ONLY_ROOTS = (exp.Select, exp.Union, exp.Intersect, exp.Except)
 
@@ -69,11 +72,23 @@ def validate_sql(
             error=f"Only read-only SELECT queries are allowed, got {statement.key.upper()}",
         )
 
-    cte_names = {cte.alias_or_name.lower() for cte in scan_root.find_all(exp.CTE)}
     for table in scan_root.find_all(exp.Table):
-        name = table.name.lower()
-        if name and name not in known and name not in cte_names:
-            return ValidationResult(ok=False, error=f"Unknown table: {table.name}")
+        source = table.this
+        if isinstance(source, exp.Identifier):
+            name = table.name.lower()
+            if name not in known and name not in visible_ctes(table):
+                return ValidationResult(ok=False, error=f"Unknown table: {table.name}")
+            continue
+        # A table function or a quoted path (`read_csv('https://…')`,
+        # `FROM 'https://…'`) has no name, so the check above never saw it. It
+        # would let generated SQL — possibly steered by a prompt injection in a
+        # data cell — reach a URL. Only pure generators are allowed.
+        func = function_name(source)
+        if func not in SAFE_TABLE_FUNCTIONS:
+            return ValidationResult(
+                ok=False,
+                error=f"Only the workspace's tables can be queried, got {func or 'an expression'}",
+            )
 
     return ValidationResult(ok=True)
 

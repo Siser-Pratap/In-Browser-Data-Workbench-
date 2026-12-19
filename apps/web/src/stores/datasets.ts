@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 
 import { forceStopEngine, getEngine, resetEngine } from '@/lib/engine/engine';
+import { quoteIdent } from '@/lib/engine/types';
 import type { DatasetInfo, EngineStatus, ImportOptions } from '@/lib/engine/types';
 import * as opfs from '@/lib/files/opfs';
 import { track } from '@/lib/telemetry/telemetry';
@@ -31,6 +32,13 @@ interface DatasetState {
   setActiveTable: (table: string | null) => void;
   clearWorkspace: () => Promise<void>;
   restoreFromDisk: () => Promise<void>;
+  /** Rename a table in the engine, the dataset list and the stored manifest. */
+  renameDataset: (from: string, to: string) => Promise<void>;
+  /**
+   * Run a change to a table's structure (rename, cast or drop a column…) and
+   * record it, so the change is replayed when the table is restored.
+   */
+  applyTableChange: (table: string, sql: string) => Promise<void>;
   /**
    * Kill the engine mid-query and boot a fresh one, re-importing the saved
    * files. Tables that exist only in memory (made by SQL) are lost.
@@ -78,7 +86,8 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
           ? await engine.importJsonRows(options.table, await readSheetRows(bytes, options.sheet))
           : await engine.importFile(bytes, options);
     } catch (error) {
-      // Don't leave a file behind that only exists to fail again on reload.
+      // Only this attempt's file goes: any earlier copy of the table stays
+      // stored, and still loads on the next reload.
       if (persisted) await opfs.deleteFile(blobName);
       throw error;
     }
@@ -93,11 +102,17 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
     };
 
     if (persisted) {
+      // Point the manifest at the new file first, then drop the one it
+      // replaces: a failure in between leaves an orphan, never a lost table.
       const manifest = await opfs.readManifest();
+      const replaced = manifest.filter((entry) => entry.info.table === info.table);
       await opfs.writeManifest([
         ...manifest.filter((entry) => entry.info.table !== info.table),
         { info, options, blobName },
       ]);
+      for (const entry of replaced) {
+        if (entry.blobName !== blobName) await opfs.deleteFile(entry.blobName);
+      }
     }
 
     track('file.import');
@@ -145,6 +160,31 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
    * is in-memory, so its catalogue does not survive a reload. Keeping the
    * original bytes and replaying the import is both simpler and self-healing.
    */
+  async renameDataset(from, to) {
+    await getEngine().renameTable(from, to);
+    await recordEdit(from, `ALTER TABLE ${quoteIdent(from)} RENAME TO ${quoteIdent(to)}`, to);
+    set((state) => ({
+      datasets: state.datasets.map((dataset) =>
+        dataset.table === from ? { ...dataset, table: to } : dataset,
+      ),
+      activeTable: state.activeTable === from ? to : state.activeTable,
+    }));
+  },
+
+  async applyTableChange(table, sql) {
+    const engine = getEngine();
+    await engine.exec(sql);
+    await recordEdit(table, sql, table);
+    const columns = await engine.describeTable(table).catch(() => null);
+    if (columns) {
+      set((state) => ({
+        datasets: state.datasets.map((dataset) =>
+          dataset.table === table ? { ...dataset, columns } : dataset,
+        ),
+      }));
+    }
+  },
+
   async forceRestart() {
     await forceStopEngine();
     set({ status: 'idle', error: null, datasets: [] });
@@ -174,6 +214,8 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
           } else {
             await engine.importFile(bytes, entry.options);
           }
+          // Replay renames and column edits made since the import.
+          for (const sql of entry.edits ?? []) await engine.exec(sql);
           restored.push(entry.info);
         } catch {
           // One unreadable dataset shouldn't stop the rest from coming back.
@@ -189,6 +231,16 @@ export const useDatasetStore = create<DatasetState>((set, get) => ({
     }
   },
 }));
+
+/** Append a replayable change to a stored dataset, and track its new name. */
+async function recordEdit(table: string, sql: string, newName: string): Promise<void> {
+  const manifest = await opfs.readManifest();
+  const entry = manifest.find((item) => item.info.table === table);
+  if (!entry) return; // A table made with SQL: nothing stored to replay onto.
+  entry.edits = [...(entry.edits ?? []), sql];
+  entry.info = { ...entry.info, table: newName };
+  await opfs.writeManifest(manifest);
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

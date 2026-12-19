@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
 import { cn } from '@/lib/utils/cn';
@@ -30,17 +30,30 @@ export function Dialog({ title, onClose, children, footer, width = 'max-w-lg', d
   const titleId = useId();
   const descriptionId = useId();
 
+  // What had focus before the dialog, read while rendering: by the time an
+  // effect runs, a field marked `autoFocus` inside the dialog has already taken
+  // focus, and closing would "return" focus to that field, now gone.
+  const [opener] = useState(() =>
+    typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null),
+  );
+  // Read through a ref so a new `onClose` each render doesn't re-run the
+  // effect, which would bounce focus out of the dialog and back.
+  const close = useRef(onClose);
   useEffect(() => {
-    const previouslyFocused = document.activeElement as HTMLElement | null;
+    close.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
     // Focus the panel itself rather than its first input: reading the title
     // before being dropped into a text field is the less disorienting order for
-    // a screen reader, and typing still works after one Tab.
-    panel.current?.focus();
+    // a screen reader, and typing still works after one Tab. A field that asked
+    // for focus with `autoFocus` keeps it.
+    if (!panel.current?.contains(document.activeElement)) panel.current?.focus();
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        onClose();
+        close.current();
         return;
       }
       if (event.key !== 'Tab' || !panel.current) return;
@@ -66,9 +79,9 @@ export function Dialog({ title, onClose, children, footer, width = 'max-w-lg', d
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
-      previouslyFocused?.focus?.();
+      opener?.focus?.();
     };
-  }, [onClose]);
+  }, [opener]);
 
   return (
     <div

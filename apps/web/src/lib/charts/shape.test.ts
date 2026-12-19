@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ColumnSchema, QueryResult } from '@/lib/engine/types';
-import { alignToCategories, canUseLogScale, shapeChart, SINGLE_SERIES } from './shape';
+import { alignToCategories, canUseLogScale, otherFoldFor, shapeChart, SINGLE_SERIES } from './shape';
 
 function result(columnNames: string[], rows: unknown[][]): QueryResult {
   const columns: ColumnSchema[] = columnNames.map((name) => ({
@@ -120,5 +120,31 @@ describe('canUseLogScale', () => {
 
   it('ignores nulls, which simply are not plotted', () => {
     expect(canUseLogScale([{ name: 'a', points: [{ x: 1, y: null }, { x: 2, y: 4 }] }])).toBe(true);
+  });
+});
+
+describe('the "Other" fold', () => {
+  const rows = [
+    ['Q1', 'a', 10],
+    ['Q1', 'b', 2],
+    ['Q1', 'c', 4],
+  ];
+  const data = () => result(['x', 'series', 'y'], rows);
+
+  it('adds up sums and counts', () => {
+    const shaped = shapeChart(data(), 1, 'sum');
+    expect(shaped.series.at(-1)).toEqual({ name: 'Other', points: [{ x: 'Q1', y: 6 }] });
+  });
+
+  it('takes the minimum of minimums', () => {
+    const shaped = shapeChart(data(), 1, 'min');
+    expect(shaped.series.at(-1)?.points[0]?.y).toBe(2);
+  });
+
+  it('leaves averages out rather than adding them up', () => {
+    const shaped = shapeChart(data(), 1, otherFoldFor('avg'));
+    expect(shaped.series.map((series) => series.name)).toEqual(['a']);
+    expect(shaped.dropped).toBe(true);
+    expect(shaped.folded).toBe(false);
   });
 });

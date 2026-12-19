@@ -66,6 +66,11 @@ async def _execute(
         except Exception as exc:  # noqa: BLE001 — the boundary: every failure is a job failure
             await db.rollback()
             job = await deps.jobs.get(db, job_id)
+            # Cancelled while it ran (the task may have stopped because of it):
+            # the user's cancel stands, and a cancelled job is never retried.
+            if await deps.jobs.status_of(db, job.id) == "cancelled":
+                logger.info("job.cancelled_while_running", extra={"job_id": str(job.id)})
+                return "cancelled"
             retryable = not isinstance(exc, NON_RETRYABLE)
             message = getattr(exc, "message", None) or str(exc)
             logger.exception(
@@ -76,6 +81,14 @@ async def _execute(
                 await _requeue(deps, job_id, updated.attempts)
             return updated.status
 
+        # A cancel that landed after the work finished still wins: the user was
+        # told the job is cancelled, so its result is thrown away.
+        if await deps.jobs.status_of(db, job.id) == "cancelled":
+            key = (result or {}).get("result_key")
+            if key:
+                deps.storage.delete(key)
+            logger.info("job.cancelled_while_running", extra={"job_id": str(job.id)})
+            return "cancelled"
         updated = await deps.jobs.mark_succeeded(db, job, result)
         return updated.status
 

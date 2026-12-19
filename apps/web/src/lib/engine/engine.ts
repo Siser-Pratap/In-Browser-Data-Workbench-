@@ -14,6 +14,7 @@ import type {
   SupportedFormat,
 } from './types';
 import { kindForDuckDbType, quoteIdent, quoteLiteral } from './types';
+import { splitStatements } from '@/lib/sql/statements';
 
 /**
  * How many rows a user-written query may materialise into the grid.
@@ -194,10 +195,20 @@ export class DataEngine {
       try {
         // The connection is recorded *before* `send`: `send` itself runs the
         // query until its first results, and Stop must be able to reach it then.
+        // A script runs its statements in order on this one connection, so a
+        // `SET` or temporary table carries over; the grid shows the last one.
+        // DuckDB can only stream (and cancel) a single statement, so the earlier
+        // ones run to completion, with Stop checked between them.
+        const statements = splitStatements(sql).map((statement) => statement.sql);
+        const last = statements.pop() ?? sql;
+        for (const statement of statements) {
+          if (entry.cancelRequested) break;
+          await connection.query(statement);
+        }
         if (entry.cancelRequested) {
           return { ...emptyResult(performance.now() - started), cancelled: true };
         }
-        reader = await connection.send(sql);
+        reader = await connection.send(last);
 
         // `send` hands back a reader that has not read its schema message yet, so
         // `reader.schema` is undefined until it's opened. Guarded rather than
@@ -207,7 +218,8 @@ export class DataEngine {
         for await (const batch of reader) {
           batches.push(batch);
           rows += batch.numRows;
-          if (rows >= maxRows) {
+          // One row past the cap tells a full result from a cut-off one.
+          if (rows > maxRows) {
             // Stop pulling, and tell DuckDB to stop producing — otherwise the
             // rest of the scan runs to completion for results nobody will read.
             await connection.cancelSent().catch(() => undefined);
@@ -387,8 +399,13 @@ export class DataEngine {
     return names;
   }
 
+  /** Drop a table, or a view: `DROP TABLE` refuses a view by name. */
   async dropTable(table: string): Promise<void> {
-    await this.exec(`DROP TABLE IF EXISTS ${quoteIdent(table)}`);
+    const views = await this.query(
+      `SELECT 1 FROM duckdb_views() WHERE NOT internal AND view_name = ${quoteLiteral(table)}`,
+    );
+    const kind = views.rowCount > 0 ? 'VIEW' : 'TABLE';
+    await this.exec(`DROP ${kind} IF EXISTS ${quoteIdent(table)}`);
   }
 
   /**
@@ -408,6 +425,14 @@ export class DataEngine {
       `SELECT * FROM ${quoteIdent(table)}${order} LIMIT ${Math.max(1, Math.floor(limit))} ` +
         `OFFSET ${Math.max(0, Math.floor(offset))}`,
     );
+  }
+
+  /** The column names a query returns, without running it to completion. */
+  async queryColumns(sql: string): Promise<string[]> {
+    const result = await this.requireConnection().query(
+      `SELECT * FROM (\n${stripTrailingSemicolon(sql)}\n) AS q LIMIT 0`,
+    );
+    return result.schema.fields.map((field) => field.name);
   }
 
   /**
@@ -529,7 +554,7 @@ export class DataEngine {
     await db.registerEmptyFileBuffer(virtualName);
     try {
       await this.exec(
-        `COPY (${stripTrailingSemicolon(sql)}) TO ${quoteLiteral(virtualName)} ${COPY_OPTIONS[format]}`,
+        `COPY (\n${stripTrailingSemicolon(sql)}\n) TO ${quoteLiteral(virtualName)} ${COPY_OPTIONS[format]}`,
       );
       return await db.copyFileToBuffer(virtualName);
     } finally {
@@ -559,8 +584,15 @@ const COPY_OPTIONS: Record<ExportFormat, string> = {
   parquet: '(FORMAT PARQUET, COMPRESSION zstd)',
 };
 
-/** `COPY (…) TO` wraps the query in parens, where a trailing `;` is a syntax error. */
+/**
+ * Make one statement safe to wrap in parentheses (`COPY (…) TO`, a chart's
+ * `WITH source AS (…)`): drop the trailing `;` and anything after it that is
+ * only comments. Callers also put the closing parenthesis on its own line, so
+ * a `-- comment` on the statement's last line can't swallow it.
+ */
 export function stripTrailingSemicolon(sql: string): string {
+  const statements = splitStatements(sql);
+  if (statements.length === 1) return statements[0]!.sql;
   return sql.trim().replace(/;+\s*$/, '');
 }
 

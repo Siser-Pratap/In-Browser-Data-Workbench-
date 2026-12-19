@@ -11,8 +11,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Healthz */
-        get: operations["healthz_healthz_get"];
+        /**
+         * Healthz
+         * @description Liveness — the process is up.
+         */
+        get: operations["healthz"];
         put?: never;
         post?: never;
         delete?: never;
@@ -247,7 +250,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get Workspace Share
+         * @description The current share link, so the owner can copy or revoke it without
+         *     creating a new one (which would cut off everyone holding the old link).
+         */
+        get: operations["getWorkspaceShare"];
         put?: never;
         /** Share Workspace */
         post: operations["shareWorkspace"];
@@ -1441,6 +1449,8 @@ export interface components {
         UploadCompleteRequest: {
             /** Checksum */
             checksum?: string | null;
+            /** Filename */
+            filename?: string | null;
             /** Byte Size */
             byte_size?: number | null;
         };
@@ -1576,7 +1586,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    healthz_healthz_get: {
+    healthz: {
         parameters: {
             query?: never;
             header?: never;
@@ -1613,9 +1623,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": unknown;
                 };
             };
         };
@@ -2153,6 +2161,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SnapshotResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getWorkspaceShare: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareResponse"];
+                };
+            };
+            /** @description The workspace has no share link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -3313,7 +3361,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3349,7 +3396,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3385,7 +3431,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3421,7 +3466,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3457,7 +3501,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3493,7 +3536,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3529,7 +3571,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3565,7 +3606,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path: {
                 session_id: string;
@@ -3603,7 +3643,6 @@ export interface operations {
             query?: never;
             header?: {
                 authorization?: string | null;
-                "X-User-Id"?: string | null;
             };
             path: {
                 session_id: string;

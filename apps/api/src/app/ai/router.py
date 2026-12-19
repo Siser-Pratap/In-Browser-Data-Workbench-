@@ -43,8 +43,7 @@ def get_app_settings(request: Request) -> Settings:
 
 
 # Identity for these local-first endpoints: a valid access token wins, else the
-# X-User-Id header (frontend bucket before sign-in), else a shared anonymous
-# bucket. See core.deps.optional_user_id.
+# caller's address. See core.deps.optional_user_id.
 Service = Annotated[AIService, Depends(get_service)]
 Chat = Annotated[ChatService, Depends(get_chat_service)]
 

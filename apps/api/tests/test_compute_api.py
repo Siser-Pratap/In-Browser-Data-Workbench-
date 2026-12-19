@@ -339,7 +339,7 @@ async def test_orphaned_upload_references_are_cleaned(client, deps, fake_s3, ses
         row = (
             await db.execute(select(Dataset).where(Dataset.id == _uuid(dataset["id"])))
         ).scalar_one()
-        assert row.storage_key is not None
+        assert row.pending_storage_key is not None
         row.updated_at = dt.datetime.now(dt.UTC) - dt.timedelta(hours=ORPHAN_UPLOAD_HOURS + 1)
         await db.commit()
 
@@ -352,7 +352,7 @@ async def test_orphaned_upload_references_are_cleaned(client, deps, fake_s3, ses
         row = (
             await db.execute(select(Dataset).where(Dataset.id == _uuid(dataset["id"])))
         ).scalar_one()
-        assert row.storage_key is None
+        assert row.pending_storage_key is None
 
 
 async def test_usage_rollup_summarises_yesterday(client, uploaded, deps, sessionmaker):
@@ -434,6 +434,31 @@ async def test_account_deletion_purges_stored_files(client, uploaded, fake_s3, s
     response = client.delete("/api/v1/users/me", headers=auth(token))
     assert response.status_code == 200
     assert len(fake_s3.deleted) == 1
+
+
+async def test_account_deletion_purges_query_results(client, uploaded, fake_s3, sessionmaker):
+    from sqlalchemy import select
+
+    from app.db.models import Job, User
+
+    token, _, _ = uploaded
+    async with sessionmaker() as db:
+        user = (await db.execute(select(User))).scalars().first()
+        db.add(
+            Job(
+                kind="compute_query",
+                user_id=user.id,
+                params={},
+                result={"result_key": "compute-results/abc.arrow"},
+                status="succeeded",
+            )
+        )
+        await db.commit()
+
+    assert client.delete("/api/v1/users/me", headers=auth(token)).status_code == 200
+    assert "compute-results/abc.arrow" in fake_s3.deleted
+    async with sessionmaker() as db:
+        assert not list((await db.execute(select(Job))).scalars())
 
 
 def _uuid(value: str):

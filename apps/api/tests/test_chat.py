@@ -11,6 +11,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app.ai.budget import BudgetExceededError
 from app.main import create_app
 
 USAGE = {"input_tokens": 100, "output_tokens": 40}
@@ -172,6 +173,35 @@ def test_valid_run_sql_pauses_for_client_then_resumes(settings):
     assert resume_events[-1]["type"] == "done"
 
 
+def test_new_message_closes_a_stopped_tool_turn(settings):
+    # The user pressed Stop while the browser was running t1; their next
+    # question must not be refused, and t1 must be answered as cancelled.
+    model = ScriptedModel(
+        [
+            [tool_block("t1", "run_sql", {"sql": "SELECT COUNT(*) FROM sales"})],
+            [text_block("Sure, a new question.")],
+        ]
+    )
+    client = make_client(settings, model)
+    session_id = create_session(client)
+    first = sse_events(
+        client.post(f"/api/v1/ai/chat/{session_id}/message", json={"content": "count"}).text
+    )
+    assert first[-1] == {"type": "awaiting_tools"}
+
+    second = sse_events(
+        client.post(f"/api/v1/ai/chat/{session_id}/message", json={"content": "other"}).text
+    )
+    assert not any(e["type"] == "error" for e in second)
+    assert second[-1]["type"] == "done"
+
+    session = client.app.state.chat_service.sessions._sessions[session_id]
+    closing = session.messages[-2]["parts"]
+    assert closing[0]["function_response"]["id"] == "t1"
+    assert "Cancelled" in closing[0]["function_response"]["response"]["error"]
+    assert closing[-1] == {"text": "other"}
+
+
 def test_invalid_sql_is_resolved_server_side_without_client(settings):
     # First turn: a mutating query (rejected server-side) -> model self-corrects
     # in the second turn without any client round-trip.
@@ -300,17 +330,23 @@ def test_unknown_session_is_404(settings):
 
 
 def test_sessions_are_scoped_to_user(settings):
+    from app.core.security import create_access_token
+
     client = make_client(settings, ScriptedModel([[text_block("hi")]]))
+    secret = client.app.state.settings.jwt_secret
+
+    def as_user(name):
+        return {"Authorization": f"Bearer {create_access_token(name, secret, 60)}"}
+
     session_id = client.post(
-        "/api/v1/ai/chat", json={"tables": TABLES}, headers={"X-User-Id": "alice"}
+        "/api/v1/ai/chat", json={"tables": TABLES}, headers=as_user("alice")
     ).json()["session_id"]
-    # Bob cannot reach Alice's session.
-    resp = client.post(
-        f"/api/v1/ai/chat/{session_id}/message",
-        json={"content": "hi"},
-        headers={"X-User-Id": "bob"},
-    )
-    assert resp.status_code == 404
+    # Neither Bob nor a signed-out caller claiming to be Alice can reach it.
+    for headers in (as_user("bob"), {"X-User-Id": "alice"}):
+        resp = client.post(
+            f"/api/v1/ai/chat/{session_id}/message", json={"content": "hi"}, headers=headers
+        )
+        assert resp.status_code == 404
 
 
 def test_chat_missing_api_key_returns_503():
@@ -325,7 +361,9 @@ def test_chat_respects_daily_budget(settings):
     model = ScriptedModel([[text_block("hi")]])
     client = make_client(settings, model)
     session_id = create_session(client)
-    client.app.state.chat_service.budget.record("anonymous", settings.ai_daily_token_budget)
+    client.app.state.chat_service.budget.record(
+        "anonymous:testclient", settings.ai_daily_token_budget
+    )
     resp = client.post(f"/api/v1/ai/chat/{session_id}/message", json={"content": "hi"})
     assert resp.status_code == 429
 
@@ -337,3 +375,32 @@ def test_chat_respects_daily_budget(settings):
 def test_create_chat_rejects_invalid_body(settings, payload):
     client = make_client(settings, ScriptedModel([]))
     assert client.post("/api/v1/ai/chat", json=payload).status_code == 422
+
+
+def test_budget_running_out_inside_the_loop_is_reported(settings):
+    model = ScriptedModel(
+        [
+            [tool_block("bad", "run_sql", {"sql": "DROP TABLE sales"})],
+            [text_block("never reached")],
+        ]
+    )
+    client = make_client(settings, model)
+    session_id = create_session(client)
+    budget = client.app.state.chat_service.budget
+    calls = {"n": 0}
+    original_check = budget.check
+
+    def check(user_id):
+        # The router's own check passes, as does the loop's first; the second
+        # (after the server-resolved DROP) finds the budget spent.
+        calls["n"] += 1
+        if calls["n"] > 2:
+            raise BudgetExceededError(1)
+        original_check(user_id)
+
+    budget.check = check
+    events = sse_events(
+        client.post(f"/api/v1/ai/chat/{session_id}/message", json={"content": "count"}).text
+    )
+    assert events[-1]["type"] == "error"
+    assert events[-1]["code"] == "budget_exceeded"

@@ -10,12 +10,12 @@ import { toast } from 'sonner';
 
 import { Chart } from '@/components/charts/Chart';
 import { ChartBuilder } from '@/components/charts/ChartBuilder';
-import { useChartData } from '@/components/charts/useChartData';
+import { compileForDashboard, useChartData } from '@/components/charts/useChartData';
 import { DashboardFilterBar } from '@/components/dashboards/DashboardFilterBar';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Menu } from '@/components/ui/Menu';
-import { filtersFor, type DashboardFilter } from '@/lib/charts/compile';
+import type { DashboardFilter } from '@/lib/charts/compile';
 import type { ChartSpec } from '@/lib/charts/spec';
 import { MIME_TYPES, downloadBlob, downloadText, safeFilename } from '@/lib/export/download';
 import { chartToPngDataUrl } from '@/lib/export/chart';
@@ -231,10 +231,10 @@ function Tile({
   onEdit: () => void;
   onRemove: () => void;
 }) {
-  const data = useChartData(item.spec, filters);
   // Filters name columns; a chart whose query has none of them is simply not
   // filtered, rather than being broken by a predicate it can't satisfy.
-  const applied = data.result ? filtersFor(filters, data.result.columns.map((c) => c.name)) : [];
+  const data = useChartData(item.spec, filters);
+  const applied = data.applied;
 
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-raised)]">
@@ -293,7 +293,6 @@ function ExportMenu({ dashboard }: { dashboard: Dashboard }) {
    * no chance of a re-run producing something subtly different.
    */
   async function snapshot(): Promise<ChartSnapshot[]> {
-    const { compileChart } = await import('@/lib/charts/compile');
     const { getEngine } = await import('@/lib/engine/engine');
     const filters = activeFilters(dashboard.filters);
 
@@ -301,7 +300,8 @@ function ExportMenu({ dashboard }: { dashboard: Dashboard }) {
       dashboard.items.map(async (item) => {
         let result = null;
         try {
-          result = await getEngine().runQuery(compileChart(item.spec, filters));
+          const { sql } = await compileForDashboard(item.spec, filters);
+          result = await getEngine().runQuery(sql);
         } catch {
           // A tile that can't run is exported as an empty card rather than
           // failing the whole document.

@@ -1,6 +1,8 @@
+import hmac
+
 from fastapi import APIRouter, Request
 from sqlalchemy import text
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from ..core import metrics
 
@@ -14,7 +16,7 @@ async def healthz() -> dict:
 
 
 @router.get("/readyz", operation_id="readyz")
-async def readyz(request: Request) -> dict:
+async def readyz(request: Request) -> JSONResponse:
     """Readiness — dependencies (the database) are reachable."""
     checks: dict[str, str] = {}
     ready = True
@@ -32,7 +34,11 @@ async def readyz(request: Request) -> dict:
     # fallback is invisible — a 60s compute query silently ties up an HTTP
     # worker and nothing says why.
     checks["jobs"] = _queue_mode(request)
-    return {"status": "ready" if ready else "not_ready", "checks": checks}
+    # 503 when not ready: load balancers read the status code, not the body.
+    return JSONResponse(
+        {"status": "ready" if ready else "not_ready", "checks": checks},
+        status_code=200 if ready else 503,
+    )
 
 
 def _queue_mode(request: Request) -> str:
@@ -53,6 +59,9 @@ async def prometheus_metrics(request: Request) -> Response:
     Queue depth is read live rather than tracked incrementally — an API process
     that restarts would otherwise report a counter that never matches reality.
     """
+    denied = _metrics_access_denied(request)
+    if denied is not None:
+        return denied
     try:
         async with request.app.state.db.sessionmaker() as session:
             depth = await request.app.state.job_service.queue_depth(session)
@@ -61,3 +70,15 @@ async def prometheus_metrics(request: Request) -> Response:
     except Exception:  # noqa: BLE001 — a scrape must never fail the endpoint
         pass
     return metrics.render()
+
+
+def _metrics_access_denied(request: Request) -> Response | None:
+    """Metrics name routes, volumes and error rates: not for the public."""
+    settings = request.app.state.settings
+    if not settings.metrics_token:
+        return None if settings.is_development else Response(status_code=404)
+    sent = request.headers.get("authorization", "")
+    expected = f"Bearer {settings.metrics_token}"
+    if hmac.compare_digest(sent.encode(), expected.encode()):
+        return None
+    return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})

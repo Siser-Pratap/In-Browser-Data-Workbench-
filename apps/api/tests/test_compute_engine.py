@@ -92,6 +92,41 @@ async def test_runaway_query_is_killed_at_the_timeout(datasets):
     assert exc.value.code == "query_timeout"
 
 
+async def test_cancelling_the_caller_interrupts_duckdb(datasets, monkeypatch):
+    """A cancelled job's query stops, rather than scanning on in its thread."""
+    import asyncio
+
+    import duckdb
+
+    interrupts = []
+    real_connect = duckdb.connect
+
+    class Watched:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def interrupt(self):
+            interrupts.append(True)
+            self._conn.interrupt()
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    monkeypatch.setattr(duckdb, "connect", lambda *a, **k: Watched(real_connect(*a, **k)))
+    task = asyncio.ensure_future(
+        run_query(
+            "SELECT count(*) FROM orders a, orders b, orders c, orders d, orders e",
+            datasets,
+            EngineSettings(timeout_seconds=60, max_rows=100),
+        )
+    )
+    await asyncio.sleep(1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert interrupts == [True]
+
+
 async def test_a_bad_query_reports_cleanly(datasets, settings):
     with pytest.raises(ComputeError) as exc:
         await run_query("SELECT no_such_column FROM orders", datasets, settings)
@@ -123,3 +158,30 @@ async def test_each_query_gets_a_fresh_engine(datasets, settings):
     assert first.row_count == 1
     with pytest.raises(SQLRejected):
         await run_query("SELECT * FROM orders", [], EngineSettings(timeout_seconds=10))
+
+
+async def test_duckdb_refuses_other_files_even_if_the_guard_is_bypassed(
+    datasets, settings, tmp_path, monkeypatch
+):
+    """The engine's own lockdown is a second, independent layer (bug 12)."""
+    from app.compute import sql_guard
+
+    outside = tmp_path / "outside.csv"
+    outside.write_text("secret\nvalue\n")
+    monkeypatch.setattr(sql_guard, "check", lambda sql, tables: sql_guard.GuardResult(True))
+
+    for sql in (f"SELECT * FROM read_csv_auto('{outside}')", f"SELECT * FROM '{outside}'"):
+        with pytest.raises(ComputeError):
+            await run_query(sql, datasets, settings)
+
+    # The bound dataset itself still reads.
+    result = await run_query("SELECT count(*) AS n FROM orders", datasets, settings)
+    assert result.row_count == 1
+
+
+async def test_a_dataset_name_with_a_double_quote_stays_one_identifier(orders_csv, settings):
+    name = 'orders" AS SELECT 1; --'
+    datasets = [BoundDataset(name=name, url=orders_csv, format="csv")]
+    escaped = name.replace('"', '""')
+    result = await run_query(f'SELECT count(*) AS n FROM "{escaped}"', datasets, settings)
+    assert result.row_count == 1
